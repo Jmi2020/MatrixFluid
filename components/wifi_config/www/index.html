@@ -213,7 +213,7 @@ function render(s) {
   $('safe-note').hidden = !s.restart.safe_mode;
   $('demo-note').hidden = !s.config.demo_enabled || s.restart.safe_mode;
   $('sensors').replaceChildren(...s.sensors.map(x => row(`${x.name} (GPIO${x.gpio})`, safe ? 'Not measured' : x.wet ? 'Wet' : 'Dry')));
-  $('next').textContent = s.config.periodic_enabled ? `in ${duration(s.display.next_s)}` : 'Off';
+  $('next').textContent = safe ? 'Off in safe mode' : s.config.periodic_enabled ? `in ${duration(s.display.next_s)}` : 'Off';
   $('uptime').textContent = duration(s.uptime_s);
   $('restart').textContent = s.restart.reason;
   $('restart').className = s.restart.unexpected ? 'bad' : '';
@@ -231,7 +231,7 @@ function render(s) {
     $('ssid').value = s.wifi.ssid;
   }
   $('forget').disabled = !s.wifi.has_credentials;
-  $('wifi-state').textContent = s.wifi.connected ? `Connected, ${s.wifi.ip}`
+  $('wifi-state').textContent = s.wifi.connected ? `Connected, ${s.wifi.ip}` : safe ? 'Off in safe mode'
     : !s.wifi.enabled ? 'Off' : s.wifi.last_error ? s.wifi.last_error : 'Connecting';
   $('wifi-state').className = s.wifi.connected ? 'ok' : s.wifi.enabled && s.wifi.last_error ? 'bad' : '';
   $('ap-ssid').textContent = s.wifi.ap_ssid;
@@ -283,7 +283,12 @@ function renderGithub(g, f) {
     restarting: 'Installed. The device is restarting.',
     failed: g.error
   }[g.state] || '';
-  if (g.state === 'failed' && updating && updating.github) updating = null;
+  if (updating && updating.github && g.state === 'failed') updating = null;
+  // Compare with the version that was shown: a late answer from before the press also says "available".
+  if (updating && updating.github && g.state === 'available' && g.release !== updating.shown) {
+    updating = null;
+    toast(`${g.release} was published in the meantime. Press Install again to get it.`);
+  }
 }
 function renderAlerts(a) {
   $('alert-state').textContent = a.enabled ? `On, sends to ${a.host}` : a.has_url ? `Off, saved for ${a.host}` : 'Off';
@@ -368,8 +373,9 @@ $('alert-remove').addEventListener('click', e => act(e.target, async () => {
 }, 'Webhook address removed'));
 $('github-check').addEventListener('click', e => act(e.target, () => post('/api/github/check'), 'Checking for updates'));
 $('github-install').addEventListener('click', e => act(e.target, async () => {
+  const before = last;
   await post('/api/github/install');
-  updating = { since: Date.now(), slot: last.firmware.slot, github: true };
+  updating = { since: Date.now(), slot: before.firmware.slot, shown: before.github.release, github: true };
 }, 'Installing. Keep the power on'));
 
 $('ota-form').addEventListener('submit', e => {

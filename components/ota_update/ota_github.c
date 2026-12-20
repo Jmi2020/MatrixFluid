@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ota_internal.h"
+#include "ota_update.h"
 #include "version_cmp.h"
 
 static const char *TAG = "ota_github";
@@ -66,8 +67,15 @@ static esp_err_t on_http(esp_http_client_event_t *event) {
     return ESP_OK;
 }
 
+static esp_timer_handle_t s_deadline;  // Only one check or install runs at a time
+static bool s_installing;
+
 static void on_connect_deadline(void *arg) {
     (void)arg;
+    if (!s_installing && ota_update_busy()) {
+        esp_timer_start_once(s_deadline, 30 * 1000000LL);  // Someone is uploading a file meanwhile: let it finish
+        return;
+    }
     ESP_LOGE(TAG, "GitHub stopped answering. Restarting with the unchanged firmware");
     esp_restart();
 }
@@ -106,17 +114,19 @@ static const char *connect_release(esp_https_ota_handle_t *handle, esp_app_desc_
  * esp_https_ota retries a silent connection for ever while it reads the header, and offers no way to
  * stop it. Nothing has been written at that point, so a restart is a safe way out.
  */
-static const char *open_release(esp_https_ota_handle_t *handle, esp_app_desc_t *app) {
+static const char *open_release(esp_https_ota_handle_t *handle, esp_app_desc_t *app, bool installing) {
     const esp_timer_create_args_t args = {.callback = on_connect_deadline, .name = "ota_connect"};
-    esp_timer_handle_t deadline;
     *handle = NULL;
-    if (esp_timer_create(&args, &deadline) != ESP_OK) {
+    s_installing = installing;
+    if (esp_timer_create(&args, &s_deadline) != ESP_OK) {
         return "Not enough memory";
     }
-    esp_timer_start_once(deadline, CONNECT_LIMIT_US);
+    esp_timer_start_once(s_deadline, CONNECT_LIMIT_US);
     const char *problem = connect_release(handle, app);
-    esp_timer_stop(deadline);
-    esp_timer_delete(deadline);
+    esp_timer_stop(s_deadline);
+    while (esp_timer_delete(s_deadline) == ESP_ERR_INVALID_STATE) {
+        esp_timer_stop(s_deadline);  // The callback armed it again in between
+    }
     return problem;
 }
 
@@ -124,7 +134,7 @@ static void check_task(void *arg) {
     (void)arg;
     esp_https_ota_handle_t handle;
     esp_app_desc_t app;
-    const char *problem = open_release(&handle, &app);
+    const char *problem = open_release(&handle, &app, false);
     if (handle) {
         esp_https_ota_abort(handle);  // Nothing has been written to flash at this point
     }
@@ -142,7 +152,7 @@ static void check_task(void *arg) {
 static const char *install(bool *changed) {
     esp_https_ota_handle_t handle;
     esp_app_desc_t app;
-    const char *problem = open_release(&handle, &app);
+    const char *problem = open_release(&handle, &app, true);
     ota_github_status_t shown;
     ota_github_get_status(&shown);
     if (!problem && strcmp(app.version, shown.release) != 0 && version_is_newer(app.version, esp_app_get_description()->version)) {

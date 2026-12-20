@@ -21,6 +21,8 @@ bool crash_info_count_restart(void);
 
 /** True after several crashes or hangs in a row: start only what is needed to repair the device. */
 bool crash_info_is_crash_loop(void);
+/** True if safe mode itself crashed as well: start nothing but our own network, the portal and updates. */
+bool crash_info_safe_mode_crashes(void);
 /** Call after running normally for a while, so that later crashes start a new count. */
 void crash_info_mark_stable(void);
 

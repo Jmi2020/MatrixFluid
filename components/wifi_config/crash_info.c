@@ -11,6 +11,7 @@
 static const char *TAG = "crash_info";
 #define COUNT_MAGIC     0x4D464331
 #define CRASH_LOOP_SIZE 4
+#define SAFE_MODE_TRIES 2
 
 // Kept across crashes and restarts, but not across power-off.
 static RTC_NOINIT_ATTR uint32_t s_count_magic;
@@ -72,6 +73,10 @@ void crash_info_init(void) {
 
 bool crash_info_is_crash_loop(void) {
     return s_crashes_in_a_row >= CRASH_LOOP_SIZE;
+}
+
+bool crash_info_safe_mode_crashes(void) {
+    return s_crashes_in_a_row >= CRASH_LOOP_SIZE + SAFE_MODE_TRIES;
 }
 
 void crash_info_mark_stable(void) {

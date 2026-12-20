@@ -113,7 +113,9 @@ void app_main(void) {
     done("Wi-Fi", wifi_net_start(on_home_ip, !safe_mode));
     done("Portal", portal_start());
 
-    if (safe_mode) {
+    if (crash_info_safe_mode_crashes()) {
+        ESP_LOGE(TAG, "Safe mode crashed too: leaving out logs, crash details and LEDs");
+    } else if (safe_mode) {
         portal_logs_init();
         crash_info_init();
         start_leds();  // Only to switch them off

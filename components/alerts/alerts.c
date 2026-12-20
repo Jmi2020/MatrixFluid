@@ -302,7 +302,12 @@ esp_err_t alerts_configure(bool enabled, const char *url, const char *auth, cons
         nvs_handle_t h;
         err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
         if (err == ESP_OK) {
-            err = nvs_set_u8(h, "enabled", enabled);
+            if (new_receiver) {
+                err = nvs_erase_key(h, "auth");  // First, in case the power fails before the rest is written
+                err = err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+                if (err == ESP_OK) err = nvs_commit(h);
+            }
+            if (err == ESP_OK) err = nvs_set_u8(h, "enabled", enabled);
             if (err == ESP_OK) err = nvs_set_str(h, "url", new_url);
             if (err == ESP_OK) err = nvs_set_str(h, "auth", new_auth);
             if (err == ESP_OK) err = nvs_commit(h);

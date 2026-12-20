@@ -20,11 +20,26 @@ done
 if [ -z "$file" ]; then
     cd "$(dirname "$0")/.."
     if ! command -v idf.py >/dev/null; then
+        # ESP-IDF looks for an environment that matches the system's current Python version. After a
+        # Python upgrade that one does not exist, so name the installed one.
+        if [ -z "${IDF_PYTHON_ENV_PATH:-}" ]; then
+            for env in "${IDF_TOOLS_PATH:-$HOME/.espressif}"/python_env/idf5.5_py*_env; do
+                [ -x "$env/bin/python" ] && export IDF_PYTHON_ENV_PATH="$env"
+            done
+        fi
         # shellcheck disable=SC1091
-        . "${IDF_PATH:-$HOME/esp/v5.5/esp-idf}/export.sh" >/dev/null
+        . "${IDF_PATH:-$HOME/esp/v5.5/esp-idf}/export.sh" >/dev/null || {
+            echo "ESP-IDF 5.5 could not be started. Run its install.sh once, then try again" >&2; exit 1; }
     fi
-    idf.py build
-    file=build/MatrixFluid.bin
+    # A folder of its own: build/ may have been set up by an editor with a different Python version,
+    # which ESP-IDF refuses to mix. Only this folder is ever cleared.
+    out=build/ota
+    used=$(sed -n 's/^PYTHON:[A-Z]*=//p' "$out/CMakeCache.txt" 2>/dev/null || true)
+    if [ -n "$used" ] && [ "$used" != "${IDF_PYTHON_ENV_PATH:-}/bin/python" ]; then
+        rm -rf "$out"
+    fi
+    idf.py -B "$out" build
+    file=$out/MatrixFluid.bin
 fi
 [ -f "$file" ] || { echo "No such file: $file" >&2; exit 1; }
 

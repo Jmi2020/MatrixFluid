@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "esp_err.h"
+#include "fluid_logic.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,23 +36,16 @@ extern "C" {
 #define FLUID_EMPTY_SENSOR_GPIO   3    ///< Reserve/near-empty sensor
 #endif
 
-#define FLUID_SENSOR_COUNT        4    ///< Total supported sensor inputs
+
+/** Sensors actually wired. The Jeep has two: half and reserve. */
+#ifndef FLUID_SENSORS_INSTALLED
+#define FLUID_SENSORS_INSTALLED   (FLUID_BIT(FLUID_IDX_HALF) | FLUID_BIT(FLUID_IDX_RESERVE))
+#endif
 
 // Timing constants
-#define FLUID_DEBOUNCE_MS         100  ///< Debounce time for sensor readings
+#define FLUID_SETTLE_MS           2000 ///< After power-up, accept changes at once for this long
 #define FLUID_READ_INTERVAL_MS    50   ///< Reading interval for monitoring task
 
-/**
- * @brief Fluid level states based on sensor combination
- */
-typedef enum {
-    FLUID_LEVEL_FULL = 0,         ///< Top sensor HIGH (tank at maximum threshold)
-    FLUID_LEVEL_ABOVE_HALF = 1,   ///< Upper-mid sensor HIGH (tank > ~50%)
-    FLUID_LEVEL_BELOW_HALF = 2,   ///< Lower-mid sensor HIGH (tank between reserve & ~50%)
-    FLUID_LEVEL_NEAR_EMPTY = 3,   ///< Reserve sensor HIGH (tank just above empty)
-    FLUID_LEVEL_EMPTY = 4,        ///< No sensors HIGH (tank below reserve threshold)
-    FLUID_LEVEL_SENSOR_ERROR = 5  ///< Invalid sensor combination detected
-} fluid_level_t;
 
 /**
  * @brief Raw sensor reading structure
@@ -73,9 +67,7 @@ typedef struct {
  * @brief Fluid sensor configuration
  */
 typedef struct {
-    uint32_t debounce_ms;       ///< Debounce time (default: FLUID_DEBOUNCE_MS)
     uint32_t read_interval_ms;  ///< Reading interval (default: FLUID_READ_INTERVAL_MS)
-    bool enable_monitoring;     ///< Enable background monitoring task
 } fluid_config_t;
 
 /**
@@ -119,21 +111,7 @@ esp_err_t fluid_sensors_read_raw(fluid_reading_t *reading);
  */
 esp_err_t fluid_sensors_register_callback(fluid_level_callback_t callback, void *user_ctx);
 
-/**
- * @brief Start background monitoring task
- *
- * Task monitors sensors and calls registered callbacks on level changes.
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t fluid_sensors_start_monitoring(void);
 
-/**
- * @brief Stop background monitoring task
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t fluid_sensors_stop_monitoring(void);
 
 /**
  * @brief Convert fluid level to string
@@ -150,20 +128,10 @@ const char* fluid_level_to_string(fluid_level_t level);
  */
 uint32_t fluid_sensors_get_error_count(void);
 
-/**
- * @brief Deinitialize fluid sensors
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t fluid_sensors_deinit(void);
+/** True while the monitor task is running (used to confirm a new firmware image). */
+bool fluid_sensors_is_healthy(void);
 
-/**
- * @brief Convert a fluid level enumeration to an approximate percentage.
- *
- * @param level Fluid level enumeration
- * @return uint8_t Percentage (0, 20, 40, 60, 80). Returns 0 for unknown/error.
- */
-uint8_t fluid_level_to_percent(fluid_level_t level);
+
 
 #ifdef __cplusplus
 }

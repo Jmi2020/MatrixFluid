@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -35,12 +36,6 @@ typedef enum {
     PATTERN_RED_STOP,       ///< Red stop sign (critical level)
     PATTERN_ERROR_BLINK,    ///< Blinking red X (sensor error)
     PATTERN_SELF_TEST,      ///< Self-test pattern (startup)
-    // Demo mode patterns
-    PATTERN_DEMO_USB,       ///< Demo mode indicator (USB power)
-    PATTERN_DEMO_PINS,      ///< Pin assignment display
-    PATTERN_DEMO_FLUID_OK,  ///< Demo: fluid OK animation
-    PATTERN_DEMO_FLUID_LOW, ///< Demo: fluid low animation
-    PATTERN_DEMO_FLUID_CRITICAL ///< Demo: fluid critical animation
 } led_pattern_t;
 
 /**
@@ -95,30 +90,11 @@ esp_err_t led_matrix_show_pattern(led_pattern_t pattern, uint8_t brightness);
  */
 esp_err_t led_matrix_clear(void);
 
-/**
- * @brief Set individual pixel color
- *
- * @param x X coordinate (0-7)
- * @param y Y coordinate (0-7)
- * @param color RGB color
- * @return esp_err_t ESP_OK on success, ESP_ERR_INVALID_ARG for out of bounds
- */
-esp_err_t led_matrix_set_pixel(uint8_t x, uint8_t y, led_color_t color);
+/** False if the LED driver failed to start. The rest of the device must keep working. */
+bool led_matrix_is_ready(void);
 
-/**
- * @brief Update the physical LED matrix with current buffer
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t led_matrix_update(void);
 
-/**
- * @brief Set global brightness with safety check
- *
- * @param brightness Desired brightness (automatically capped at LED_MAX_BRIGHTNESS)
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t led_matrix_set_brightness(uint8_t brightness);
+
 
 /**
  * @brief Get current brightness level
@@ -127,28 +103,8 @@ esp_err_t led_matrix_set_brightness(uint8_t brightness);
  */
 uint8_t led_matrix_get_brightness(void);
 
-/**
- * @brief Deinitialize LED matrix driver
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t led_matrix_deinit(void);
 
-/**
- * @brief Start demo mode animation sequence
- *
- * Cycles through demo patterns showing pin assignments and fluid states
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t led_matrix_start_demo_mode(void);
 
-/**
- * @brief Stop demo mode and clear display
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t led_matrix_stop_demo_mode(void);
 
 #ifdef __cplusplus
 }

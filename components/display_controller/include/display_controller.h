@@ -22,11 +22,8 @@ extern "C" {
  * @brief Display activation modes
  */
 typedef enum {
-    DISPLAY_MODE_OFF = 0,           ///< Display disabled
-    DISPLAY_MODE_MANUAL_ONLY,       ///< Manual triggers only (web interface)
-    DISPLAY_MODE_PERIODIC,          ///< Automatic periodic display
-    DISPLAY_MODE_ON_CHANGE,         ///< Display when fluid level changes
-    DISPLAY_MODE_ALWAYS_ON          ///< Always display current level
+    DISPLAY_MODE_MANUAL_ONLY = 0,   ///< Portal, start-up and level-drop displays only
+    DISPLAY_MODE_PERIODIC           ///< Also show the level on a schedule
 } display_mode_t;
 
 /**
@@ -37,8 +34,6 @@ typedef struct {
     uint32_t periodic_interval_ms;     ///< Interval for periodic mode (ms)
     uint32_t display_duration_ms;      ///< How long to show display (ms)
     uint8_t brightness;                ///< Display brightness (0-5)
-    bool fade_in_out;                  ///< Enable fade in/out effects
-    bool show_startup_sequence;        ///< Show sequence on startup
 } display_controller_config_t;
 
 /**
@@ -91,14 +86,6 @@ esp_err_t display_controller_init(const display_controller_config_t *config);
  */
 esp_err_t display_controller_start(void);
 
-/**
- * @brief Stop display controller
- *
- * Stops all timers and clears display
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t display_controller_stop(void);
 
 /**
  * @brief Trigger manual display
@@ -165,14 +152,6 @@ bool display_controller_is_active(void);
  */
 fluid_level_t display_controller_get_current_level(void);
 
-/**
- * @brief Force display off
- *
- * Immediately turns off display regardless of timers
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t display_controller_force_off(void);
 
 /**
  * @brief Show an arbitrary message on the display.
@@ -186,24 +165,17 @@ esp_err_t display_controller_show_message(const char *text,
                                           led_color_t color,
                                           uint32_t duration_ms);
 
-/**
- * @brief Set brightness
- *
- * Updates brightness immediately if display is active
- *
- * @param brightness New brightness (0-5)
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t display_controller_set_brightness(uint8_t brightness);
 
-/**
- * @brief Show startup sequence
- *
- * Displays a welcome/initialization sequence
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t display_controller_show_startup_sequence(void);
+
+/** Loop the demo scenes (the first one is labelled DEMO). Real levels still show on request. */
+esp_err_t display_controller_set_demo(bool enabled);
+bool display_controller_demo_enabled(void);
+
+/** Seconds until the next scheduled display, 0 if none is scheduled. */
+uint32_t display_controller_seconds_to_next(void);
+
+/** True while the display task is running (used to confirm a new firmware image). */
+bool display_controller_is_healthy(void);
 
 /**
  * @brief Get display mode name
@@ -221,12 +193,6 @@ const char* display_controller_mode_to_string(display_mode_t mode);
  */
 const char* display_controller_trigger_to_string(trigger_source_t source);
 
-/**
- * @brief Deinitialize display controller
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t display_controller_deinit(void);
 
 #ifdef __cplusplus
 }

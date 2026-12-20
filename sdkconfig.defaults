@@ -1,0 +1,23 @@
+# MatrixFluid project configuration. sdkconfig is generated from this file.
+CONFIG_IDF_TARGET="esp32s3"
+
+# --- Baked into the bootloader / flash layout: can only be changed over USB ---
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# --- Recover from hangs and keep evidence of crashes ---
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+
+# --- Stack and socket headroom (every log line needs ~1.6 KB of stack) ---
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# mDNS (matrixfluid.local): its console commands need a component this build leaves out
+CONFIG_MDNS_ENABLE_CONSOLE_CLI=n

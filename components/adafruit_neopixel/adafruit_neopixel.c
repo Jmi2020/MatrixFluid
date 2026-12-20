@@ -39,6 +39,7 @@ struct neopixel_s {
     gpio_num_t pin;
     uint8_t brightness;
     bool initialized;
+    uint8_t tx_data[256 * 3];  // Not allocated per frame: switching off must work when memory is full
 };
 
 // Static reset symbol for WS2812B
@@ -182,8 +183,7 @@ esp_err_t neopixel_show(neopixel_handle_t handle) {
     ESP_RETURN_ON_FALSE(handle && handle->initialized, ESP_ERR_INVALID_STATE, TAG, "Not initialized");
 
     // Convert RGB pixel data to GRB format for WS2812B
-    uint8_t* led_data = malloc(handle->num_pixels * 3);
-    ESP_RETURN_ON_FALSE(led_data, ESP_ERR_NO_MEM, TAG, "Failed to allocate LED data buffer");
+    uint8_t* led_data = handle->tx_data;
 
     for (int i = 0; i < handle->num_pixels; i++) {
         uint32_t color = apply_brightness(handle->pixel_data[i], handle->brightness);
@@ -208,8 +208,6 @@ esp_err_t neopixel_show(neopixel_handle_t handle) {
                               &ws2812_reset_symbol, sizeof(ws2812_reset_symbol), &tx_config);
         }
     }
-
-    free(led_data);
 
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to transmit LED data: %s", esp_err_to_name(ret));
@@ -244,7 +242,6 @@ esp_err_t neopixel_set_brightness(neopixel_handle_t handle, uint8_t brightness) 
     }
 
     handle->brightness = brightness;
-    ESP_LOGI(TAG, "Brightness set to %d", brightness);
 
     return ESP_OK;
 }

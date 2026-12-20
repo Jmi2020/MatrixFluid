@@ -1,186 +1,126 @@
-# MatrixFluid - Vehicle Fluid Level Indicator
+# MatrixFluid
 
-A safety-critical embedded device for monitoring vehicle fluid levels using the Waveshare ESP32-S3-Matrix board with an 8×8 RGB LED display, timed wake cycles, and an onboard Wi-Fi portal.
+A fluid level indicator for a vehicle tank. A Waveshare ESP32-S3-Matrix reads two level sensors and
+shows the result on its 8×8 LED matrix. Settings and firmware updates work over Wi-Fi, so the unit
+can stay sealed in its case.
 
-## ⚠️ SAFETY WARNINGS
+## What the display shows
 
-**CRITICAL SAFETY REQUIREMENTS:**
-- LED brightness is hardcoded to maximum 5/255 (~2%) to prevent overheating
-- Device must be mounted securely to prevent vibration damage
-- Use fused power connection (1A recommended) 
-- Connect to switched 12V power (ignition-controlled)
-- Do not operate while driving
+| Icon | Text | Meaning | Half sensor | Reserve sensor |
+|------|------|---------|-------------|----------------|
+| Green check | `>50%` | Above half | wet | wet |
+| Yellow triangle | `<50%` | Below half | dry | wet |
+| Red stop sign | `LOW` | Below the reserve sensor | dry | dry |
+| Blinking red X | `SENSOR` | Impossible reading: check the wiring | wet | dry |
 
-**Hardware Limits:**
-- Never exceed 5/255 LED brightness setting
-- Operating temperature: -20°C to +85°C
-- Maximum continuous operation: Limited by thermal design
-- Power consumption: <150mA active, <2mA sleep
+The level appears at start-up, on a schedule (every 15 minutes by default), when it drops, and on
+request from the portal. It turns off by itself after 7 seconds by default. A new level must hold for
+5 seconds before it is believed, so sloshing does not change the display.
 
-## Features
+## Safety limits
 
-- **Timed status cycles** - Automatically wakes at a configurable interval to report tank status
-- **Visual status indication** - Green checkmark, yellow caution, red stop, error X
-- **Wi-Fi access point** - Hosts a captive portal for manual refresh and configuration
-- **OTA updates** - Upload new firmware binaries directly from the portal (no USB required)
-- **Auto-shutoff** - 7-second timeout for power conservation
-- **Error handling** - Defaults to caution state on sensor failures
-- **Low-glare output** - LED brightness capped at 5/255 for thermal safety
-- **USB demo mode** - When connected to a USB host (or toggled via the portal) the matrix loops kiosk animations
+- LED brightness never exceeds 5/255, enforced separately in the settings, the display controller
+  and the LED driver.
+- The display always turns off after its configured time (30 seconds at most). An independent timer
+  switches the LEDs off if the display task ever stalls.
+- Power it from a fused, ignition-switched supply through a 5 V converter.
 
-## Hardware Requirements
+## Wiring
 
-- Waveshare ESP32-S3-Matrix board (8×8 LED matrix; onboard IMU unused)
-- 4× Fluid level sensors (non-contact or float, normally open)
-- 12V to 5V buck converter for vehicle power
-- Mounting hardware and wiring
+| Signal | Pin | Notes |
+|--------|-----|-------|
+| Half sensor | GPIO2 | HIGH = wet |
+| Reserve sensor | GPIO3 | HIGH = wet |
+| LED matrix | GPIO14 | On the board |
+| Power | 5V, GND | From the converter |
 
-## Quick Start
+The CQRobot non-contact sensors run on 5 V, but their **output must be set to 3.3 V** with the right
+DIP switch. A 5 V output can damage the ESP32. Measure the signal wire before connecting it. The left
+DIP switch must be set so that the output is HIGH when wet.
 
-1. **Hardware Setup**
-   ```
-   Sensor 1 (20%) → GPIO3 (drives 3V3 when submerged)
-   Sensor 2 (40%) → GPIO5 (drives 3V3 when submerged)
-   Sensor 3 (60%) → GPIO2 (drives 3V3 when submerged)
-   Sensor 4 (80%) → GPIO4 (drives 3V3 when submerged)
-   5V ← Buck converter output
-   GND ← Common ground
-   ```
+Leave access to the USB-C port and the BOOT button in the case as a last-resort recovery path.
 
-2. **Software Installation**
-   ```bash
-   git clone https://github.com/yourusername/MatrixFluid.git
-   cd MatrixFluid
-   idf.py set-target esp32s3
-   idf.py build
-   idf.py -p /dev/cu.usbmodem* flash monitor
-   ```
+For four sensors (GPIO4 = 80 %, GPIO2 = 60 %, GPIO5 = 40 %, GPIO3 = 20 %), change
+`FLUID_SENSORS_INSTALLED` in `components/sensors/include/fluid_sensors.h`.
 
-3. **Operation**
-   - The controller wakes on a schedule (default: every 15 minutes) and shows the current level
-   - Connect to the `MatrixFluid-Config` Wi-Fi network to trigger on-demand updates, configure demo mode, and stage OTA firmware
-   - The display automatically turns off after 7 seconds
+## Portal
 
-## Status Indicators
+- On home Wi-Fi: <http://matrixfluid.local/>, or the IP address shown on the matrix after start-up.
+- Anywhere else: join `MatrixFluid-Config` (first password `fluid123`) and open <http://192.168.4.1/>.
 
-| Icon | Color | Meaning | Sensor State |
-|------|-------|---------|--------------|
-| ✓ | Green | Tank full | All sensors HIGH |
-| ✓ | Green | Level OK (above half) | Full sensor LOW, remaining sensors HIGH |
-| ⚠ | Yellow | Below half | Full & above-half sensors LOW, lower sensors HIGH |
-| ⬢ | Red | Reserve low | Only reserve sensor HIGH |
-| ⬢ | Red | Empty | All sensors LOW |
-| ✗ | Red (blinking) | Sensor error | Invalid combination |
+The portal has no login. Anyone on the same network can change settings and install firmware, so
+change the password of the device's own network. Settings are stored in flash and survive power-off.
 
-## Configuration
+## Updating the firmware
 
-Adjust display safety limits in `components/led_matrix/include/led_matrix.h`:
+On the device's own network, your phone or computer may switch to another Wi-Fi network while the
+device restarts. Join `MatrixFluid-Config` again to see the result. The update continues either way.
 
-```c
-#define LED_MAX_BRIGHTNESS      5   // Proven safe limit (≈2% duty cycle)
-#define LED_DEFAULT_BRIGHTNESS  3   // Boot-time brightness
-```
+| Method | How |
+|--------|-----|
+| Browser | Portal → Firmware → choose `MatrixFluid.bin` → Install |
+| Mac or Linux | `tools/ota.sh` builds and installs. `tools/ota.sh --help` lists the options |
+| GitHub | Portal → Firmware → Check for updates → Install |
 
-Sensor timings and debounce rules live in `components/sensors/include/fluid_sensors.h`; update `FLUID_DEBOUNCE_MS` and `FLUID_READ_INTERVAL_MS` if you validate new hardware. Wi-Fi defaults (SSID, credentials, web options) are defined in `components/wifi_config/include/wifi_config.h`.
+Each update goes into the unused one of two slots. The new version is confirmed once its
+Wi-Fi, portal, sensors and display task have worked for a minute. If it crashes, hangs or fails that
+check, the device returns to the previous version. So does cutting the power during that minute: keep
+the ignition on until the portal says "Confirmed".
 
-## Optional Features
+If a confirmed version crashes four times in a row, the device starts in safe mode: only its own
+network, the portal and updates. Switching the power off and on ends safe mode.
 
-### Wi-Fi Access Point
-When enabled (default), the device hosts http://192.168.4.1 with:
-- `/status` - JSON status data
-- `/config` - Configuration management
-- `/test` - Manual display testing
-- `/stream` - WebSocket real-time updates
-- `/api/demo` - Toggle kiosk demo mode (USB host or portal request)
-- `/api/ota` - Accepts a firmware `.bin` upload and schedules a reboot to install it
+### Publishing a release
 
-Portal cards show both the live sensor reading and the pattern currently on the LEDs, plus OTA progress (Idle → Uploading → Ready to reboot).
-
-#### OTA Refresh
-1. Build a fresh image: `idf.py build` (or obtain a trusted, signed `.bin` from CI).
-2. Confirm the new binary’s version (`idf.py size` or `idf.py build && grep "Project name" build/bootloader/log.txt`).
-3. Power the unit, join the `MatrixFluid-Config` SSID, and browse to http://192.168.4.1/.
-4. Scroll to **Firmware Update**, choose the new `.bin`, then click **Upload & Install**. Leave the page open while progress updates.
-5. When the banner changes to *Ready to reboot*, the device will restart (portal drops for ~10 s). If not, tap **LED Status Snapshot** to verify `ota_pending_reboot=false` and reboot manually.
-6. After reconnecting, press **Device Health Snapshot** or curl `/api/health` to ensure the reported `ota_last_error` is `0` and the `status` block shows the updated build ID.
-
-> **Tip:** If you keep a previous image on hand, you can always revert by re-uploading that `.bin` through the same panel.
+Test the version on the hardware, then push a tag such as `v1.2.0`. The workflow in
+`.github/workflows/release.yml` builds it and publishes the file the device looks for.
 
 ## Development
 
-### Build System
-- **ESP-IDF 5.x** with CMake/Ninja; run `idf.py set-target esp32s3` once so `sdkconfig` stays consistent.
-- **FreeRTOS** tasks coordinate sensors, display, Wi-Fi, and demo mode; tune stack sizes in `main/main.c` if you add workloads.
-- **RMT-driven WS2812 control** lives in `components/led_matrix/`, enforcing brightness caps and safe startup clearing.
+Requires ESP-IDF 5.5.
 
-### Testing
-- Build iteratively with `idf.py build` and attach logs using `idf.py -p /dev/cu.usbmodem* monitor`.
-- Add Unity suites under `components/<module>/test/` or `test_apps/` and execute with `idf.py -T <test_app> build flash monitor` before merging changes.
-- Continue hardware-in-the-loop validation: jumper sensors for edge cases, log scheduled wake-ups, measure current draw, and document thermal runs.
-
-### Architecture
+```bash
+tests/host/run.sh                      # Unit tests, no hardware needed
+idf.py build                           # Firmware
+idf.py -p /dev/cu.usbmodem* flash      # Over USB
+idf.py -p /dev/cu.usbmodem* monitor
 ```
-MatrixFluid/
-├── main/                     # Application entry (main.c, startup orchestration)
-├── components/
-│   ├── led_matrix/           # WS2812 driver, patterns, brightness guards
-│   ├── display_controller/   # Periodic display scheduler and LED orchestration
-│   ├── sensors/              # Fluid sensor debouncing and callbacks
-│   ├── wifi_config/          # Configuration AP + HTTP server
-│   ├── demo_mode/            # USB host detection and kiosk animations
-│   └── tap_detection/        # Legacy gesture implementation (deprecated)
-├── docs/                     # Auxiliary guides and reports
-├── specs/                    # Design specs and safety artifacts
-├── Research/                 # Experiments and collected data
-└── build/                    # Generated output (clean before committing)
+
+`sdkconfig` is generated from `sdkconfig.defaults`. After changing the defaults, delete `sdkconfig`
+and build again. The partition table and bootloader can only be changed over USB.
+
+| Path | Purpose |
+|------|---------|
+| `main/` | Start-up order and health check |
+| `components/fluid_logic/` | Level rules and slosh filter (plain C, tested on the host) |
+| `components/sensors/` | Reads the sensor pins |
+| `components/display_controller/` | The only task that draws on the matrix |
+| `components/led_matrix/`, `components/adafruit_neopixel/` | Icons, text and the LED driver |
+| `components/settings/` | Settings stored in flash |
+| `components/ota_update/` | Updates and automatic rollback |
+| `components/wifi_config/` | Wi-Fi, portal, logs and crash information |
+| `components/alerts/` | Webhook message when the tank is low |
+
+### API
+
+`GET /api/status`, `GET /api/health` (memory and stack headroom) and `GET /api/logs` are read-only.
+Requests that change something need the header `X-MatrixFluid: 1`, which stops other websites from
+sending them through your browser:
+
+```bash
+curl -X POST -H 'X-MatrixFluid: 1' http://matrixfluid.local/api/trigger
 ```
 
 ## Troubleshooting
 
-**No scheduled display cycle:**
-- Check serial monitor for scheduler ticks (`display_controller` logs)
-- Confirm the device clock interval in `components/display_controller/include/display_controller.h`
-- Trigger a manual update via the Wi-Fi portal to confirm LEDs are functional
-
-**Wrong fluid level shown:**
-- Verify sensor wiring with multimeter
-- Check sensor mounting positions
-- Review sensor logic table in debug output
-
-**Display too bright/dim:**
-- Update `LED_DEFAULT_BRIGHTNESS` in `components/led_matrix/include/led_matrix.h`
-- Never exceed the enforced `LED_MAX_BRIGHTNESS` (5/255)
-- Rebuild and flash with `idf.py flash`
-
-**Device resets:**
-- Check power supply stability (need >500mA capacity)
-- Monitor for overheating
-- Review serial output for stack overflow/panic
-
-**Demo mode won't start:**
-- Ensure the USB-C cable is connected to a host PC (not just a charger)
-- Toggle Demo Mode from the portal if the device is running on vehicle power
-- Check the portal status cards for `Power Source: USB`
-- Confirm the `Display` card matches the `Fluid Level` card to rule out stale sensor data
-
-## Safety Compliance
-
-This device implements multiple safety measures:
-- **Hardware protection:** Brightness limiting prevents LED overheating
-- **Software validation:** Runtime checks enforce safety constraints  
-- **Error recovery:** Graceful degradation on component failures
-- **Power management:** Automatic shutoff and low-duty-cycle scheduling reduce consumption
-- **Manual override control:** Wi-Fi portal requires explicit confirmation before refreshing display
+| Problem | What to check |
+|---------|---------------|
+| It restarted by itself | Portal → "Last restart". "Supply voltage dropped" points to the converter or wiring. "Software crash" and "Software hang" store a record under Diagnostics |
+| Blinking red X | The half sensor reads wet while the reserve sensor reads dry: wiring, DIP switches or sensor positions |
+| Always `LOW` | A disconnected sensor reads dry. Check its power and signal wire |
+| `matrixfluid.local` does not open | Use the IP address, or the device's own network |
+| Shows example levels | Demo mode is on. Turn it off under Display settings |
 
 ## License
 
-MIT License - See LICENSE file for details.
-
-## Support
-
-- **Documentation:** See `docs/` directory for detailed guides
-- **Issues:** GitHub issue tracker with hardware setup details
-- **Debug:** Enable serial monitor at 115200 baud for diagnostics
-
----
-**Version:** 1.0.0 | **Platform:** ESP32-S3 | **Framework:** ESP-IDF 5.x
+MIT License

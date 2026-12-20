@@ -108,3 +108,11 @@ I need you for the jumper wires, pulling power, and confirming what the LEDs sho
 
 ## Not included
 Portal password (your choice), signed firmware images, battery-saving sleep, four-sensor wiring.
+
+## Changes during implementation
+- A new image is confirmed after 60 healthy seconds (limit 120 s), not as soon as the portal is up: crashes in the home Wi-Fi code came later than that.
+- Added safe mode: after four software crashes in a row, only the device's own network, the portal and updates start.
+- Home Wi-Fi retries are at most 60 s apart and are not paused while someone uses the device's own network: a phone that joins by itself would otherwise block home Wi-Fi. They stop only during an update.
+- Requests under another site's host name are refused (DNS rebinding).
+- The device also has a local IPv6 address: without one, looking up `matrixfluid.local` took 5 s on macOS.
+- The crash-dump partition is 0x20000, using the rest of the flash.

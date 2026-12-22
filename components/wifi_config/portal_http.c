@@ -167,6 +167,16 @@ display_controller_config_t portal_display_config(const settings_t *s) {
 // Read-only endpoints
 // ---------------------------------------------------------------------------
 
+/** A list of start-up step names, such as ["LEDs", "log"]. */
+static void add_steps(cJSON *parent, const char *key, uint32_t steps) {
+    cJSON *list = cJSON_AddArrayToObject(parent, key);
+    for (uint32_t step = 1; list && step <= BOOT_STEPS_ALL; step <<= 1) {
+        if (steps & step & BOOT_STEPS_ALL) {
+            cJSON_AddItemToArray(list, cJSON_CreateString(boot_step_name((boot_step_t)step)));
+        }
+    }
+}
+
 static void add_sensor(cJSON *list, const char *name, int gpio, int idx, bool wet) {
     if (!(FLUID_SENSORS_INSTALLED & FLUID_BIT(idx))) {
         return;
@@ -233,7 +243,11 @@ static esp_err_t on_status(httpd_req_t *req) {
     cJSON_AddStringToObject(restart, "reason", crash->restart_reason);
     cJSON_AddBoolToObject(restart, "unexpected", crash->unexpected);
     cJSON_AddBoolToObject(restart, "has_crash", crash->has_crash);
-    cJSON_AddBoolToObject(restart, "safe_mode", crash_info_is_crash_loop());
+    const boot_mode_t mode = crash_info_mode();
+    cJSON_AddBoolToObject(restart, "safe_mode", mode != BOOT_NORMAL);
+    cJSON_AddBoolToObject(restart, "last_resort", mode == BOOT_LAST_RESORT);
+    add_steps(restart, "left_out", crash_info_left_out());
+    add_steps(restart, "crashed_while_starting", crash_info_crashed_steps());
     cJSON_AddStringToObject(restart, "crash_task", crash->crash_task);
     cJSON_AddStringToObject(restart, "crash_reason", crash->crash_reason);
 

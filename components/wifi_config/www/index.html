@@ -42,7 +42,7 @@ pre { max-height:320px; overflow:auto; background:var(--bg); border-radius:8px; 
 <h1>MatrixFluid</h1>
 
 <p id="offline" class="bad" role="status" hidden>Not connected to the device. Retrying.</p>
-<section id="safe-note" hidden><strong class="bad">Safe mode.</strong> The device crashed several times in a row, so only this page and firmware updates are running. Install a working version, or switch the power off and on to try again.</section>
+<section id="safe-note" hidden><strong class="bad" id="safe-title">Safe mode.</strong> <span id="safe-text"></span></section>
 <section id="demo-note" hidden><strong class="warn">Demo mode is on.</strong> The LED display is cycling through examples. The level below is real.</section>
 
 <section>
@@ -201,6 +201,19 @@ function row(name, value, cls) {
   return r;
 }
 
+/** The safe-mode note: what is running, what was left out, and whether the LEDs may still be lit. */
+function safeText(r) {
+  const parts = [r.last_resort
+    ? 'Safe mode crashed too, so the device starts as little as it can: this page and firmware updates.'
+    : 'The device crashed several times in a row, so only this page and firmware updates are running.'];
+  if (r.left_out.length) parts.push(`Left out this time: ${r.left_out.join(', ')}.`);
+  if (r.crashed_while_starting.includes('LEDs')) {
+    parts.push('The LEDs crashed the device while being switched off, so they may stay lit until the power is cut.');
+  }
+  parts.push('Install a working version, or switch the power off and on to try again.');
+  return parts.join(' ');
+}
+
 function render(s) {
   const safe = s.restart.safe_mode;
   const [name, cls] = safe ? ['Not measured', 'warn'] : LEVELS[s.level] || ['Unknown', 'bad'];
@@ -210,7 +223,11 @@ function render(s) {
   $('level-note').textContent = safe ? '' : s.level === 'SENSOR_ERROR'
     ? 'The upper sensor reads wet while a lower one reads dry. Check the wiring and sensor positions.'
     : s.display.working ? '' : 'The LED display is not working. The portal and updates still are.';
-  $('safe-note').hidden = !s.restart.safe_mode;
+  $('safe-note').hidden = !safe;
+  if (safe) {
+    $('safe-title').textContent = s.restart.last_resort ? 'Last-resort mode.' : 'Safe mode.';
+    $('safe-text').textContent = safeText(s.restart);
+  }
   $('demo-note').hidden = !s.config.demo_enabled || s.restart.safe_mode;
   $('sensors').replaceChildren(...s.sensors.map(x => row(`${x.name} (GPIO${x.gpio})`, safe ? 'Not measured' : x.wet ? 'Wet' : 'Dry')));
   $('next').textContent = safe ? 'Off in safe mode' : s.config.periodic_enabled ? `in ${duration(s.display.next_s)}` : 'Off';

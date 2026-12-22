@@ -13,6 +13,7 @@
 #include "esp_timer.h"
 #include "fluid_sensors.h"
 #include "host_check.h"
+#include "json_depth.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ota_github.h"
@@ -23,6 +24,7 @@
 static const char *TAG = "portal";
 
 #define MAX_BODY_BYTES 1024
+#define MAX_JSON_DEPTH 4     // The page sends flat objects. Each level costs cJSON about 64 bytes of stack
 #define MAX_TASKS      32
 #define MAX_DISCARD    (2 * 1024 * 1024)
 
@@ -118,6 +120,11 @@ static cJSON *read_json(httpd_req_t *req) {
         }
     }
     body[got] = '\0';
+    if (!json_depth_within(body, got, MAX_JSON_DEPTH)) {
+        free(body);
+        reply_error(req, "400 Bad Request", "Invalid JSON: nested too deeply");
+        return NULL;
+    }
     cJSON *json = cJSON_Parse(body);
     free(body);
     if (!cJSON_IsObject(json)) {

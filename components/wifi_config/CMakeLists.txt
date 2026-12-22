@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "wifi_net.c" "portal_http.c" "portal_logs.c" "crash_info.c" "host_check.c"
+    SRCS "wifi_net.c" "portal_http.c" "portal_logs.c" "crash_info.c" "host_check.c" "json_depth.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
     EMBED_TXTFILES "www/index.html"

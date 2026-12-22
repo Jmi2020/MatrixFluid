@@ -13,3 +13,4 @@ run test_fluid_logic components/fluid_logic/fluid_logic.c
 run test_alert_logic components/alerts/alert_logic.c
 run test_version_cmp components/ota_update/version_cmp.c
 run test_host_check components/wifi_config/host_check.c
+run test_json_depth components/wifi_config/json_depth.c

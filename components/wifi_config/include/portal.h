@@ -2,6 +2,8 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
+#include "boot_plan.h"
 #include "display_controller.h"
 #include "esp_err.h"
 #include "settings.h"
@@ -13,16 +15,22 @@ extern "C" {
 /** Start keeping log output for the portal. Call after settings_init(). */
 void portal_logs_init(void);
 
-/** Read and log why the device last restarted. Call once, early. */
+/** Call first in app_main(): counts crashes in a row and returns how much to start (see boot_plan.h). */
+boot_mode_t crash_info_count_restart(void);
+boot_mode_t crash_info_mode(void);
+
+/** True if the optional `step` should run now. Then call crash_info_step_end() once it has finished. */
+bool crash_info_step_begin(boot_step_t step);
+void crash_info_step_end(void);
+/** Optional steps left out in this start (boot_step_t bits). */
+uint32_t crash_info_left_out(void);
+/** Optional steps that crashed or hung the device while starting, in this series of crashes. */
+uint32_t crash_info_crashed_steps(void);
+
+/** Log why the device last restarted. Call after portal_logs_init(), so that the portal keeps the line. */
 void crash_info_init(void);
-
-/** Call first in app_main(). Returns crash_info_is_crash_loop(). */
-bool crash_info_count_restart(void);
-
-/** True after several crashes or hangs in a row: start only what is needed to repair the device. */
-bool crash_info_is_crash_loop(void);
-/** True if safe mode itself crashed as well: start nothing but our own network, the portal and updates. */
-bool crash_info_safe_mode_crashes(void);
+/** Read the crash record from flash: the optional step BOOT_STEP_CRASH_RECORD. */
+void crash_info_read_record(void);
 /** Call after running normally for a while, so that later crashes start a new count. */
 void crash_info_mark_stable(void);
 

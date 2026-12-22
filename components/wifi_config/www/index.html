@@ -42,7 +42,7 @@ pre { max-height:320px; overflow:auto; background:var(--bg); border-radius:8px; 
 <h1>MatrixFluid</h1>
 
 <p id="offline" class="bad" role="status" hidden>Not connected to the device. Retrying.</p>
-<section id="safe-note" hidden><strong class="bad">Safe mode.</strong> The device crashed several times in a row, so only this page and firmware updates are running. Install a working version, or switch the power off and on to try again.</section>
+<section id="safe-note" hidden><strong class="bad" id="safe-title">Safe mode.</strong> <span id="safe-text"></span></section>
 <section id="demo-note" hidden><strong class="warn">Demo mode is on.</strong> The LED display is cycling through examples. The level below is real.</section>
 
 <section>
@@ -201,6 +201,30 @@ function row(name, value, cls) {
   return r;
 }
 
+/** The safe-mode note: what is running, what was left out, and whether the LEDs may still be lit. */
+function safeText(r) {
+  const leftOut = r.left_out || [], crashed = r.crashed_while_starting || [];  // Absent before v1.0.1
+  const parts = [r.last_resort
+    ? 'Safe mode crashed too, so the device starts as little as it can: this page and firmware updates.'
+    : 'The device crashed several times in a row, so the level is not measured. This page and firmware updates still work.'];
+  if (leftOut.length) parts.push(`Left out this time: ${leftOut.join(', ')}.`);
+  if (r.record_unreadable) parts.push('Reading the stored crash record crashed the device: clear it under Diagnostics.');
+  if (crashed.includes('LEDs')) {
+    parts.push('The LEDs crashed the device while being switched off, so they may stay lit until the power is cut.');
+  }
+  parts.push('Install a working version, or switch the power off and on to try again.');
+  return parts.join(' ');
+}
+
+/** Home Wi-Fi status text and colour. In safe mode it is only off until new settings are saved. */
+function wifiState(w, safe) {
+  if (w.connected) return [`Connected, ${w.ip}`, 'ok'];
+  if (!w.enabled) return ['Off', ''];
+  if (w.last_error) return [w.last_error, 'bad'];
+  if (w.connecting) return ['Connecting', ''];
+  return [safe ? 'Off in safe mode' : 'Connecting', ''];
+}
+
 function render(s) {
   const safe = s.restart.safe_mode;
   const [name, cls] = safe ? ['Not measured', 'warn'] : LEVELS[s.level] || ['Unknown', 'bad'];
@@ -210,7 +234,11 @@ function render(s) {
   $('level-note').textContent = safe ? '' : s.level === 'SENSOR_ERROR'
     ? 'The upper sensor reads wet while a lower one reads dry. Check the wiring and sensor positions.'
     : s.display.working ? '' : 'The LED display is not working. The portal and updates still are.';
-  $('safe-note').hidden = !s.restart.safe_mode;
+  $('safe-note').hidden = !safe;
+  if (safe) {
+    $('safe-title').textContent = s.restart.last_resort ? 'Last-resort mode.' : 'Safe mode.';
+    $('safe-text').textContent = safeText(s.restart);
+  }
   $('demo-note').hidden = !s.config.demo_enabled || s.restart.safe_mode;
   $('sensors').replaceChildren(...s.sensors.map(x => row(`${x.name} (GPIO${x.gpio})`, safe ? 'Not measured' : x.wet ? 'Wet' : 'Dry')));
   $('next').textContent = safe ? 'Off in safe mode' : s.config.periodic_enabled ? `in ${duration(s.display.next_s)}` : 'Off';
@@ -231,9 +259,9 @@ function render(s) {
     $('ssid').value = s.wifi.ssid;
   }
   $('forget').disabled = !s.wifi.has_credentials;
-  $('wifi-state').textContent = s.wifi.connected ? `Connected, ${s.wifi.ip}` : safe ? 'Off in safe mode'
-    : !s.wifi.enabled ? 'Off' : s.wifi.last_error ? s.wifi.last_error : 'Connecting';
-  $('wifi-state').className = s.wifi.connected ? 'ok' : s.wifi.enabled && s.wifi.last_error ? 'bad' : '';
+  const [wifiText, wifiClass] = wifiState(s.wifi, safe);
+  $('wifi-state').textContent = wifiText;
+  $('wifi-state').className = wifiClass;
   $('ap-ssid').textContent = s.wifi.ap_ssid;
   $('ap-default').hidden = !s.wifi.ap_password_is_default;
 
@@ -244,8 +272,12 @@ function render(s) {
   $('fw-state').className = f.confirming || f.rolled_back ? 'warn' : 'ok';
   renderGithub(s.github, f);
   renderAlerts(s.alerts);
-  $('crash').hidden = !s.restart.has_crash;
-  $('crash-text').textContent = `A crash was recorded in task "${s.restart.crash_task}". ${s.restart.crash_reason}`;
+  // A stored crash record that crashes the device when read can only be cleared from here
+  const unreadable = s.restart.record_unreadable;
+  $('crash').hidden = !s.restart.has_crash && !unreadable;
+  $('crash-text').textContent = unreadable
+    ? 'A crash record is stored but was not read, because reading one crashed the device. Clearing it may stop the crashes.'
+    : `A crash was recorded in task "${s.restart.crash_task}". ${s.restart.crash_reason}`;
 
   if (updating) {
     const finished = text => {

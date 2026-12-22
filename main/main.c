@@ -79,6 +79,21 @@ static void start_leds(void) {
     esp_register_shutdown_handler(leds_off_before_restart);
 }
 
+/** Run an optional start-up step, unless it crashed or hung the device before (see boot_plan.h). */
+static void optional_step(boot_step_t step, void (*start)(void)) {
+    if (crash_info_step_begin(step)) {
+        start();
+        crash_info_step_end();
+    }
+    esp_task_wdt_reset();
+}
+
+static void start_diagnostics(void) {
+    optional_step(BOOT_STEP_LOGS, portal_logs_init);
+    crash_info_init();
+    optional_step(BOOT_STEP_CRASH_RECORD, crash_info_read_record);
+}
+
 static void start_indicator(void) {
     settings_t settings;
     settings_get(&settings);
@@ -97,30 +112,27 @@ void app_main(void) {
     done("Update check", ota_update_start_gate(firmware_is_healthy, CONFIRM_TIMEOUT_S));
 
     // Counted before anything else can crash. In safe mode everything optional waits for the portal.
-    const bool safe_mode = crash_info_count_restart();
-    if (safe_mode) {
-        ESP_LOGE(TAG, "Crashed repeatedly: starting only our own network and updates");
+    const boot_mode_t mode = crash_info_count_restart();
+    if (mode == BOOT_NORMAL) {
+        optional_step(BOOT_STEP_LEDS, start_leds);
     } else {
-        start_leds();
+        ESP_LOGE(TAG, "%s: starting our own network and updates first",
+                 mode == BOOT_SAFE ? "Crashed repeatedly, safe mode" : "Safe mode crashed too, last-resort mode");
     }
     done("Settings", settings_init());
-    if (!safe_mode) {
-        portal_logs_init();
-        crash_info_init();
+    if (mode == BOOT_NORMAL) {
+        start_diagnostics();
     }
 
     // The way back in.
-    done("Wi-Fi", wifi_net_start(on_home_ip, !safe_mode));
+    done("Wi-Fi", wifi_net_start(on_home_ip, mode == BOOT_NORMAL));
     done("Portal", portal_start());
 
-    if (crash_info_safe_mode_crashes()) {
-        ESP_LOGE(TAG, "Safe mode crashed too: leaving out logs, crash details and LEDs");
-    } else if (safe_mode) {
-        portal_logs_init();
-        crash_info_init();
-        start_leds();  // Only to switch them off
-    } else {
+    if (mode == BOOT_NORMAL) {
         start_indicator();
+    } else {
+        optional_step(BOOT_STEP_LEDS, start_leds);  // Only to switch them off. First: the display must not stay lit
+        start_diagnostics();
     }
 
     unsigned unreachable_s = 0;
@@ -131,7 +143,7 @@ void app_main(void) {
             ESP_LOGE(TAG, "Portal unreachable for %u s, restarting", unreachable_s);
             esp_restart();
         }
-        if (s == STABLE_AFTER_S && !safe_mode) {
+        if (s == STABLE_AFTER_S && mode == BOOT_NORMAL) {
             crash_info_mark_stable();
         }
         if (s % STATUS_LOG_INTERVAL_S == 0) {

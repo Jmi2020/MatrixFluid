@@ -67,8 +67,11 @@ Wi-Fi, portal, sensors and display task have worked for a minute. If it crashes,
 check, the device returns to the previous version. So does cutting the power during that minute: keep
 the ignition on until the portal says "Confirmed".
 
-If a confirmed version crashes four times in a row, the device starts in safe mode: only its own
-network, the portal and updates. Switching the power off and on ends safe mode.
+If a confirmed version crashes four times in a row, the device starts in safe mode: its own network,
+the portal and updates. It also switches the LEDs off, keeps the log and reads the crash record, but
+leaves out any of these that crashed or hung it while starting. If safe mode crashes twice as well,
+last-resort mode tries each of them only once more, so the portal stays reachable. The portal shows
+the mode and what was left out. Switching the power off and on ends both modes.
 
 ### Publishing a release
 
@@ -109,6 +112,15 @@ sending them through your browser:
 
 ```bash
 curl -X POST -H 'X-MatrixFluid: 1' http://matrixfluid.local/api/trigger
+```
+
+To send the log to a computer on the home network as it is written (UDP, kept after a restart):
+
+```bash
+nc -ul 5140                                         # on that computer, to receive it (Linux: nc -ulp 5140)
+curl -X POST -H 'X-MatrixFluid: 1' -d '{"enabled":true,"host":"192.168.1.20","port":5140}' \
+     http://matrixfluid.local/api/log-stream        # the computer's address
+curl -X POST -H 'X-MatrixFluid: 1' -d '{"enabled":false}' http://matrixfluid.local/api/log-stream
 ```
 
 ## Troubleshooting

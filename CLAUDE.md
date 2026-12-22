@@ -46,9 +46,9 @@ Pushing, tagging and publishing releases are public: ask the owner first.
 ### Detected Technology Stack
 - **Platform**: ESP32-S3 microcontroller (Waveshare Matrix board)
 - **Language**: C/C++ embedded development
-- **Framework**: ESP-IDF (detected from CMakeLists.txt and hello_world_main.c)
+- **Framework**: ESP-IDF (detected from CMakeLists.txt and main/main.c)
 - **Build System**: CMake with ESP-IDF toolchain
-- **Hardware**: 8×8 RGB LED matrix (WS2812B), fluid sensors, optional legacy accelerometer
+- **Hardware**: 8×8 RGB LED matrix (WS2812B), fluid sensors
 - **Real-time Constraints**: Safety-critical timing, scheduled wake cycles, auto-shutoff
 
 ### AI Team Assignments
@@ -65,8 +65,8 @@ Pushing, tagging and publishing releases are public: ask the owner first.
 ### Routing Rules
 
 #### Hardware & Embedded Development
-- **Sensor Integration**: `@backend-developer` → Hardware abstraction, I2C communication, sensor calibration
-- **LED Matrix Control**: `@backend-developer` → RMT driver in `components/led_matrix`, brightness limiting, pattern generation
+- **Sensor Integration**: `@backend-developer` → Hardware abstraction, GPIO sensor inputs, sensor calibration
+- **LED Matrix Control**: `@backend-developer` → RMT driver in `components/adafruit_neopixel`, matrix drawing in `components/led_matrix`, brightness limiting, pattern generation
 - **Real-time Systems**: `@backend-developer` → FreeRTOS tasks, interrupt handling, timing constraints
 - **GPIO Management**: `@backend-developer` → Pin configuration, signal processing, debouncing
 

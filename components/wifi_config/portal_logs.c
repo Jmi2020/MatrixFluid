@@ -203,6 +203,7 @@ void portal_logs_init(void) {
         ESP_LOGW(TAG, "Log streaming not started: out of memory");
     }
     s_console = esp_log_set_vprintf(log_hook);
+    ESP_LOGI(TAG, "Keeping the log for the portal");  // Uses the hook once while its start-up step is still marked
 }
 
 size_t portal_logs_copy(char *dest, size_t size) {

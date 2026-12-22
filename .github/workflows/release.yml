@@ -1,0 +1,54 @@
+# Push a tag such as v1.2.0 to build the firmware and publish it. The device offers the newest
+# release under "Check for updates", so only tag versions that have been tested on the hardware.
+name: Release firmware
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+permissions: {}
+env:
+  VERSION: ${{ github.ref_name }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Actions are pinned to exact commits: a moved tag must not change what ends up on the device.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Host tests
+        run: tests/host/run.sh
+      - name: Build
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
+        with:
+          esp_idf_version: v5.5
+          target: esp32s3
+          command: idf.py -DPROJECT_VER=${{ github.ref_name }} build
+      - name: Check the version and project inside the image
+        run: |
+          python3 - "$VERSION" <<'PY'
+          import sys
+          d = open('build/MatrixFluid.bin', 'rb').read()
+          text = lambda o, n: d[32 + o:32 + o + n].split(b'\0')[0].decode()
+          assert (text(16, 32), text(48, 32)) == (sys.argv[1], 'MatrixFluid'), (text(16, 32), text(48, 32))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: firmware
+          path: build/MatrixFluid.bin
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: firmware
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$VERSION" MatrixFluid.bin --verify-tag --generate-notes

@@ -1,5 +1,9 @@
 idf_component_register(
-    SRCS "wifi_config.c"
+    SRCS "wifi_net.c" "portal_http.c" "portal_logs.c" "crash_info.c" "host_check.c" "json_depth.c"
     INCLUDE_DIRS "include"
-    REQUIRES esp_wifi esp_netif esp_http_server nvs_flash log freertos esp_common json sensors display_controller alerts demo_mode app_update
+    PRIV_INCLUDE_DIRS "."
+    EMBED_TXTFILES "www/index.html"
+    REQUIRES settings display_controller
+    PRIV_REQUIRES esp_wifi esp_netif esp_event esp_http_server nvs_flash json lwip log freertos esp_timer
+                  esp_system sensors alerts ota_update espcoredump esp_driver_usb_serial_jtag
 )

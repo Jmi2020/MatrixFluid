@@ -2,9 +2,11 @@
  * @file fluid_sensors.h
  * @brief Fluid Level Sensors Interface
  *
- * Manages two digital fluid level sensors:
- * - Half-full sensor (GPIO2)
- * - Near-empty sensor (GPIO3)
+ * Manages four digital fluid level sensors (see FLUID_*_SENSOR_GPIO for pin assignments):
+ * - Full sensor (highest threshold)
+ * - Above-half sensor
+ * - Below-half sensor
+ * - Reserve / near-empty sensor
  *
  * Provides debounced readings and fluid level state determination.
  */
@@ -14,36 +16,48 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "esp_err.h"
+#include "fluid_logic.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// GPIO pin assignments
-#define FLUID_HALF_SENSOR_GPIO    2    ///< Half-full sensor GPIO
-#define FLUID_EMPTY_SENSOR_GPIO   3    ///< Near-empty sensor GPIO
+// GPIO pin assignments (override at compile time if different pins are required)
+#ifndef FLUID_FULL_SENSOR_GPIO
+#define FLUID_FULL_SENSOR_GPIO    4    ///< Top sensor (tank full threshold)
+#endif
+#ifndef FLUID_HALF_SENSOR_GPIO
+#define FLUID_HALF_SENSOR_GPIO    2    ///< Upper-mid sensor (~above half)
+#endif
+#ifndef FLUID_LOW_SENSOR_GPIO
+#define FLUID_LOW_SENSOR_GPIO     5    ///< Lower-mid sensor (~below half)
+#endif
+#ifndef FLUID_EMPTY_SENSOR_GPIO
+#define FLUID_EMPTY_SENSOR_GPIO   3    ///< Reserve/near-empty sensor
+#endif
+
+
+/** Sensors actually wired. The Jeep has two: half and reserve. */
+#ifndef FLUID_SENSORS_INSTALLED
+#define FLUID_SENSORS_INSTALLED   (FLUID_BIT(FLUID_IDX_HALF) | FLUID_BIT(FLUID_IDX_RESERVE))
+#endif
 
 // Timing constants
-#define FLUID_DEBOUNCE_MS         100  ///< Debounce time for sensor readings
+#define FLUID_SETTLE_MS           2000 ///< After power-up, accept changes at once for this long
 #define FLUID_READ_INTERVAL_MS    50   ///< Reading interval for monitoring task
 
-/**
- * @brief Fluid level states based on sensor combination
- */
-typedef enum {
-    FLUID_LEVEL_ABOVE_HALF = 0,   ///< Both sensors HIGH (tank >50%)
-    FLUID_LEVEL_BELOW_HALF = 1,   ///< Half sensor LOW, Empty sensor HIGH (20-50%)
-    FLUID_LEVEL_NEAR_EMPTY = 2,   ///< Both sensors LOW (tank <20%)
-    FLUID_LEVEL_SENSOR_ERROR = 3  ///< Invalid sensor combination
-} fluid_level_t;
 
 /**
  * @brief Raw sensor reading structure
  */
 typedef struct {
+    bool full_sensor_submerged;       ///< Full-level sensor (true = submerged / signal HIGH)
     bool half_sensor_submerged;      ///< Half-full sensor (true = float submerged / signal HIGH)
+    bool low_sensor_submerged;       ///< Lower-mid sensor (true = submerged / signal HIGH)
     bool empty_sensor_submerged;     ///< Near-empty sensor (true = float submerged / signal HIGH)
+    bool full_sensor_signal_high;    ///< Raw GPIO reading for full sensor is HIGH (>=3V)
     bool half_sensor_signal_high;    ///< Raw GPIO reading is HIGH (>=3V)
+    bool low_sensor_signal_high;     ///< Raw GPIO reading for lower-mid sensor is HIGH (>=3V)
     bool empty_sensor_signal_high;   ///< Raw GPIO reading is HIGH (>=3V)
     uint32_t timestamp_ms;           ///< Reading timestamp in milliseconds
     bool is_valid;                   ///< Reading validity flag
@@ -53,9 +67,7 @@ typedef struct {
  * @brief Fluid sensor configuration
  */
 typedef struct {
-    uint32_t debounce_ms;       ///< Debounce time (default: FLUID_DEBOUNCE_MS)
     uint32_t read_interval_ms;  ///< Reading interval (default: FLUID_READ_INTERVAL_MS)
-    bool enable_monitoring;     ///< Enable background monitoring task
 } fluid_config_t;
 
 /**
@@ -99,21 +111,7 @@ esp_err_t fluid_sensors_read_raw(fluid_reading_t *reading);
  */
 esp_err_t fluid_sensors_register_callback(fluid_level_callback_t callback, void *user_ctx);
 
-/**
- * @brief Start background monitoring task
- *
- * Task monitors sensors and calls registered callbacks on level changes.
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t fluid_sensors_start_monitoring(void);
 
-/**
- * @brief Stop background monitoring task
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t fluid_sensors_stop_monitoring(void);
 
 /**
  * @brief Convert fluid level to string
@@ -130,12 +128,10 @@ const char* fluid_level_to_string(fluid_level_t level);
  */
 uint32_t fluid_sensors_get_error_count(void);
 
-/**
- * @brief Deinitialize fluid sensors
- *
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t fluid_sensors_deinit(void);
+/** True while the monitor task is running (used to confirm a new firmware image). */
+bool fluid_sensors_is_healthy(void);
+
+
 
 #ifdef __cplusplus
 }

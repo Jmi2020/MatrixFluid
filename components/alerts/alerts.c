@@ -1,471 +1,349 @@
 #include "alerts.h"
 
-#include <string.h>
 #include <stdio.h>
-#include <time.h>
+#include <string.h>
 #include <strings.h>
-
-#include "esp_log.h"
-#include "esp_timer.h"
+#include <time.h>
+#include "alert_logic.h"
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
 #include "esp_http_client.h"
-#include "nvs_flash.h"
-#include "nvs.h"
+#include "esp_log.h"
+#include "esp_netif_sntp.h"
+#include "esp_timer.h"
+#include "fluid_sensors.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "freertos/semphr.h"
-
-#define ALERTS_NVS_NAMESPACE      "alerts"
-#define ALERTS_NVS_KEY_CONFIG     "config"
-#define ALERTS_TASK_STACK         4096
-#define ALERTS_TASK_PRIORITY      4
-#define ALERTS_MIN_DELAY_MS       60000ULL
-#define ALERTS_WEBHOOK_TIMEOUT_MS 8000
+#include "freertos/task.h"
+#include "http_parser.h"
+#include "nvs.h"
+#include "ota_update.h"
 
 static const char *TAG = "alerts";
 
+#define NAMESPACE        "alerts"
+#define TASK_STACK_BYTES 8192   // TLS handshakes need most of this
+#define CHECK_INTERVAL_S 5
+#define CLOCK_VALID      1700000000
+
 typedef struct {
-    bool sending;
-    bool last_success;
-    bool last_attempt_failed;
-    time_t last_attempt;
-    time_t last_success_time;
-    time_t next_run;
-    char last_error[96];
-} alert_runtime_t;
+    bool enabled;
+    char url[ALERTS_URL_MAX + 1];
+    char auth[ALERTS_AUTH_MAX + 1];
+} config_t;
 
-static alert_config_t s_config;
-static alert_runtime_t s_runtime;
-static alert_snapshot_t s_snapshot;
-static bool s_snapshot_valid = false;
-static SemaphoreHandle_t s_mutex = NULL;
-static TaskHandle_t s_scheduler_task = NULL;
-static bool s_initialised = false;
+static SemaphoreHandle_t s_lock;
+static config_t s_config;           // Guarded by s_lock
+static alerts_status_t s_status;    // Guarded by s_lock (sending, last_sent, last_result)
+static bool s_new_receiver;         // Guarded by s_lock. The address changed: forget what was already sent
+static bool s_retry_now;            // Guarded by s_lock. Settings were saved: do not wait out an old failure
+static TaskHandle_t s_task;
+static bool (*s_is_online)(void);
 
-static void alerts_scheduler_task(void *arg);
-static void alerts_notify_scheduler(void);
-static void alerts_load_config(alert_config_t *cfg);
-static void alerts_save_config(const alert_config_t *cfg);
-static time_t alerts_compute_next_run(time_t now_utc, const alert_config_t *cfg);
-static bool alerts_time_ready(void);
-static esp_err_t alerts_dispatch(const alert_config_t *cfg, const alert_snapshot_t *snapshot);
-static void alerts_finalize_send(bool success, const char *error_message);
-static uint8_t alerts_default_bitmap(alert_frequency_t frequency);
-
-static void alerts_lock(void) {
-    if (s_mutex) {
-        xSemaphoreTake(s_mutex, portMAX_DELAY);
-    }
+static int64_t clock_now(void) {
+    const time_t t = time(NULL);
+    return t > CLOCK_VALID ? (int64_t)t : 0;
 }
 
-static void alerts_unlock(void) {
-    if (s_mutex) {
-        xSemaphoreGive(s_mutex);
-    }
-}
-
-void alerts_init(void) {
-    if (s_initialised) {
-        return;
-    }
-
-    s_mutex = xSemaphoreCreateMutex();
-    if (!s_mutex) {
-        ESP_LOGE(TAG, "Failed to create alert mutex");
-        return;
-    }
-
-    memset(&s_config, 0, sizeof(s_config));
-    memset(&s_runtime, 0, sizeof(s_runtime));
-    memset(&s_snapshot, 0, sizeof(s_snapshot));
-
-    alerts_load_config(&s_config);
-
-    s_runtime.next_run = 0;
-    s_runtime.last_error[0] = '\0';
-
-    if (xTaskCreate(alerts_scheduler_task, "alerts_sched", ALERTS_TASK_STACK, NULL,
-                    ALERTS_TASK_PRIORITY, &s_scheduler_task) != pdPASS) {
-        ESP_LOGE(TAG, "Failed to create alerts scheduler task");
-        s_scheduler_task = NULL;
-        return;
-    }
-
-    s_initialised = true;
-}
-
-void alerts_get_config(alert_config_t *config_out) {
-    if (!config_out) {
-        return;
-    }
-    alerts_lock();
-    *config_out = s_config;
-    alerts_unlock();
-}
-
-bool alerts_apply_config(const alert_config_t *config) {
-    if (!config) {
+/** The HTTP client logs addresses it cannot parse in full, and they contain secrets: refuse them here. */
+static bool valid_url(const char *url) {
+    if (strncasecmp(url, "https://", 8) != 0 && strncasecmp(url, "http://", 7) != 0) {
         return false;
     }
-
-    alert_config_t new_cfg = *config;
-
-    if (new_cfg.hour >= 24 || new_cfg.minute >= 60) {
-        ESP_LOGW(TAG, "Invalid alert time %02u:%02u", new_cfg.hour, new_cfg.minute);
-        return false;
-    }
-
-    if (new_cfg.tz_offset_minutes < -720) {
-        new_cfg.tz_offset_minutes = -720;
-    } else if (new_cfg.tz_offset_minutes > 840) {
-        new_cfg.tz_offset_minutes = 840;
-    }
-
-    if (new_cfg.frequency == ALERT_FREQUENCY_WEEKLY && new_cfg.days_bitmap == 0) {
-        new_cfg.days_bitmap = alerts_default_bitmap(new_cfg.frequency);
-    }
-
-    alerts_lock();
-    bool changed = memcmp(&s_config, &new_cfg, sizeof(alert_config_t)) != 0;
-    s_config = new_cfg;
-    alerts_unlock();
-
-    alerts_save_config(&s_config);
-
-    if (changed) {
-        alerts_notify_scheduler();
-    }
-
-    return true;
+    struct http_parser_url parts;
+    http_parser_url_init(&parts);
+    return http_parser_parse_url(url, strlen(url), 0, &parts) == 0 && (parts.field_set & (1 << UF_HOST));
 }
 
-void alerts_update_snapshot(const alert_snapshot_t *snapshot) {
-    if (!snapshot) {
+static void load(alert_saved_t *saved) {
+    nvs_handle_t h;
+    if (nvs_open(NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
         return;
     }
-
-    alerts_lock();
-    s_snapshot = *snapshot;
-    s_snapshot_valid = true;
-    alerts_unlock();
+    if (nvs_erase_key(h, "config") == ESP_OK) {
+        nvs_commit(h);  // Schedule settings from earlier firmware, which never worked
+    }
+    uint8_t b = 0;
+    size_t len = sizeof(s_config.url);
+    if (nvs_get_str(h, "url", s_config.url, &len) != ESP_OK) s_config.url[0] = '\0';
+    len = sizeof(s_config.auth);
+    if (nvs_get_str(h, "auth", s_config.auth, &len) != ESP_OK) s_config.auth[0] = '\0';
+    s_config.enabled = nvs_get_u8(h, "enabled", &b) == ESP_OK && b && valid_url(s_config.url);
+    saved->sent = nvs_get_u8(h, "sent", &b) == ESP_OK && b;
+    if (nvs_get_i64(h, "sent_at", &saved->sent_epoch) != ESP_OK) saved->sent_epoch = 0;
+    nvs_close(h);
 }
 
-void alerts_get_portal_status(alert_portal_status_t *status_out) {
-    if (!status_out) {
-        return;
-    }
-
-    memset(status_out, 0, sizeof(*status_out));
-
-    alerts_lock();
-    status_out->enabled = s_config.enabled;
-    status_out->frequency = (uint8_t)s_config.frequency;
-    status_out->days_bitmap = s_config.days_bitmap;
-    status_out->hour = s_config.hour;
-    status_out->minute = s_config.minute;
-    status_out->tz_offset_minutes = s_config.tz_offset_minutes;
-    status_out->last_success = s_runtime.last_success;
-    status_out->last_attempt_failed = s_runtime.last_attempt_failed;
-    status_out->last_attempt_epoch = (uint32_t)s_runtime.last_attempt;
-    status_out->last_success_epoch = (uint32_t)s_runtime.last_success_time;
-    status_out->next_run_epoch = (uint32_t)s_runtime.next_run;
-    strncpy(status_out->webhook_url, s_config.webhook_url, sizeof(status_out->webhook_url) - 1);
-    strncpy(status_out->auth_header, s_config.auth_header, sizeof(status_out->auth_header) - 1);
-    strncpy(status_out->recipient, s_config.recipient, sizeof(status_out->recipient) - 1);
-    strncpy(status_out->last_error, s_runtime.last_error, sizeof(status_out->last_error) - 1);
-    alerts_unlock();
-}
-
-static uint8_t alerts_default_bitmap(alert_frequency_t frequency) {
-    switch (frequency) {
-        case ALERT_FREQUENCY_WEEKDAYS:
-            return 0x3E; // Monday-Friday
-        case ALERT_FREQUENCY_WEEKLY:
-        case ALERT_FREQUENCY_DAILY:
-        default:
-            return 0x7F; // All days
-    }
-}
-
-static void alerts_load_config(alert_config_t *cfg) {
-    alert_config_t default_cfg = {
-        .enabled = false,
-        .frequency = ALERT_FREQUENCY_DAILY,
-        .days_bitmap = alerts_default_bitmap(ALERT_FREQUENCY_DAILY),
-        .hour = 6,
-        .minute = 0,
-        .tz_offset_minutes = 0,
-        .webhook_url = "",
-        .auth_header = "",
-        .recipient = ""
-    };
-
-    if (!cfg) {
-        return;
-    }
-
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(ALERTS_NVS_NAMESPACE, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Unable to open NVS for alerts: %s", esp_err_to_name(err));
-        *cfg = default_cfg;
-        return;
-    }
-
-    size_t required = sizeof(alert_config_t);
-    err = nvs_get_blob(handle, ALERTS_NVS_KEY_CONFIG, cfg, &required);
-    if (err == ESP_ERR_NVS_NOT_FOUND || required != sizeof(alert_config_t)) {
-        ESP_LOGI(TAG, "No existing alert config; using defaults");
-        *cfg = default_cfg;
-        nvs_set_blob(handle, ALERTS_NVS_KEY_CONFIG, cfg, sizeof(alert_config_t));
-        nvs_commit(handle);
-    } else if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed reading alert config: %s", esp_err_to_name(err));
-        *cfg = default_cfg;
-    }
-
-    nvs_close(handle);
-}
-
-static void alerts_save_config(const alert_config_t *cfg) {
-    if (!cfg) {
-        return;
-    }
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(ALERTS_NVS_NAMESPACE, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to open alerts namespace: %s", esp_err_to_name(err));
-        return;
-    }
-    err = nvs_set_blob(handle, ALERTS_NVS_KEY_CONFIG, cfg, sizeof(alert_config_t));
+static void store_saved(const alert_saved_t *saved) {
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_commit(handle);
+        err = nvs_set_u8(h, "sent", saved->sent);
+        if (err == ESP_OK) err = nvs_set_i64(h, "sent_at", saved->sent_epoch);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
     }
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to save alerts config: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Alert state not saved: %s", esp_err_to_name(err));
     }
-    nvs_close(handle);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_status.last_sent = saved->sent ? saved->sent_epoch : 0;
+    xSemaphoreGive(s_lock);
 }
 
-static bool alerts_time_ready(void) {
-    time_t now = 0;
-    time(&now);
-    return now > 1000;
+static void set_result(bool sending, const char *result) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_status.sending = sending;
+    if (result) {
+        strlcpy(s_status.last_result, result, sizeof(s_status.last_result));
+    }
+    xSemaphoreGive(s_lock);
 }
 
-static time_t alerts_compute_next_run(time_t now_utc, const alert_config_t *cfg) {
-    if (!cfg || !cfg->enabled) {
-        return 0;
-    }
+static bool deliver(bool test, fluid_level_t level) {
+    static config_t cfg;  // Alert task only. Too large for the stack next to TLS
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    cfg = s_config;
+    xSemaphoreGive(s_lock);
+    set_result(true, NULL);
 
-    uint8_t mask = cfg->days_bitmap;
-    if (mask == 0) {
-        mask = alerts_default_bitmap(cfg->frequency);
-    }
+    const char *message = test ? "MatrixFluid test: alerts are working."
+                               : "MatrixFluid: the tank is low. Refill it soon.";
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "text", message);     // Slack
+    cJSON_AddStringToObject(json, "content", message);  // Discord
+    cJSON_AddStringToObject(json, "event", test ? "test" : "low");
+    cJSON_AddStringToObject(json, "level", fluid_level_to_string(level));
+    char *body = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
 
-    const int target_minutes = cfg->hour * 60 + cfg->minute;
-    time_t now_local = now_utc + cfg->tz_offset_minutes * 60;
-
-    struct tm tm_now;
-    gmtime_r(&now_local, &tm_now);
-
-    time_t midnight_local = now_local - (tm_now.tm_hour * 3600 + tm_now.tm_min * 60 + tm_now.tm_sec);
-
-    for (int offset = 0; offset < 7; ++offset) {
-        int day_index = (tm_now.tm_wday + offset) % 7;
-        bool allowed = false;
-        switch (cfg->frequency) {
-            case ALERT_FREQUENCY_WEEKDAYS:
-                allowed = (day_index >= 1 && day_index <= 5);
-                break;
-            case ALERT_FREQUENCY_WEEKLY:
-                allowed = (mask & (1 << day_index)) != 0;
-                break;
-            case ALERT_FREQUENCY_DAILY:
-            default:
-                allowed = true;
-                break;
+    esp_err_t err = ESP_ERR_NO_MEM;
+    int code = 0;
+    const esp_http_client_config_t http = {
+        .url = cfg.url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 10000,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .disable_auto_redirect = true,  // The authorization value must not follow to another host
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
+    };
+    esp_http_client_handle_t client = body ? esp_http_client_init(&http) : NULL;
+    if (client) {
+        esp_http_client_set_header(client, "Content-Type", "application/json");
+        if (cfg.auth[0]) {
+            esp_http_client_set_header(client, "Authorization", cfg.auth);
         }
-
-        if (!allowed) {
-            continue;
-        }
-
-        time_t candidate_local = midnight_local + offset * 86400 + target_minutes * 60;
-        if (candidate_local <= now_local + 60) {
-            continue;
-        }
-
-        return candidate_local - cfg->tz_offset_minutes * 60;
+        esp_http_client_set_post_field(client, body, (int)strlen(body));
+        err = esp_http_client_perform(client);
+        code = esp_http_client_get_status_code(client);
+        esp_http_client_cleanup(client);
     }
+    cJSON_free(body);
 
-    time_t fallback_local = midnight_local + 7 * 86400 + target_minutes * 60;
-    return fallback_local - cfg->tz_offset_minutes * 60;
+    const bool ok = err == ESP_OK && code >= 200 && code < 300;
+    char result[sizeof(s_status.last_result)];
+    if (ok) {
+        snprintf(result, sizeof(result), "%s delivered", test ? "Test" : "Low-level alert");
+    } else if (err == ESP_OK) {
+        snprintf(result, sizeof(result), "The receiver refused it (HTTP %d)", code);
+    } else {
+        snprintf(result, sizeof(result), "Could not reach the receiver (%s)", esp_err_to_name(err));
+    }
+    set_result(false, result);
+    ESP_LOGI(TAG, "%s", result);
+    return ok;
 }
 
-static void alerts_scheduler_task(void *arg) {
-    (void)arg;
+static void alert_task(void *arg) {
+    alert_state_t state = {.saved = *(alert_saved_t *)arg};
+    bool clock_started = false;
+    uint32_t online_since = 0;
 
     while (1) {
-        alert_config_t cfg;
-        alerts_get_config(&cfg);
-
-        if (!cfg.enabled) {
-            alerts_lock();
-            s_runtime.next_run = 0;
-            alerts_unlock();
-            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-            continue;
+        const bool test = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(CHECK_INTERVAL_S * 1000)) > 0;
+        const uint32_t up = (uint32_t)(esp_timer_get_time() / 1000000);
+        const bool online = s_is_online();
+        if (!online) {
+            online_since = 0;
+        } else if (online_since == 0) {
+            online_since = up ? up : 1;
+        }
+        if (online && !clock_started) {
+            const esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+            clock_started = esp_netif_sntp_init(&sntp) == ESP_OK;
         }
 
-        if (!alerts_time_ready()) {
-            ESP_LOGW(TAG, "Waiting for time sync before scheduling alerts");
-            if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ALERTS_MIN_DELAY_MS))) {
-                continue;
+        const alert_input_t in = {
+            .level = fluid_sensors_get_level(),
+            .uptime_s = up,
+            .epoch = clock_now(),
+            .online = online,
+            .online_for_s = online ? up - online_since : 0,
+        };
+        if (test) {
+            if (online) {
+                deliver(true, in.level);
+            } else {
+                set_result(false, "Not sent: home Wi-Fi is not connected");
             }
             continue;
         }
 
-        time_t now_utc;
-        time(&now_utc);
-        time_t next_run = alerts_compute_next_run(now_utc, &cfg);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        const bool enabled = s_config.enabled;
+        const bool new_receiver = s_new_receiver;
+        s_new_receiver = false;
+        if (s_retry_now) {
+            s_retry_now = false;
+            state.failures = 0;
+            state.retry_at_s = 0;
+        }
+        xSemaphoreGive(s_lock);
+        if (new_receiver) {
+            state = (alert_state_t){0};
+            store_saved(&state.saved);
+        }
+        if (!enabled || up < 10 || ota_update_busy()) {
+            continue;
+        }
+        switch (alert_logic_step(&state, &in)) {
+            case ALERT_SEND:
+                if (alert_logic_result(&state, &in, deliver(false, in.level))) {
+                    store_saved(&state.saved);
+                }
+                break;
+            case ALERT_SAVE:
+                store_saved(&state.saved);
+                break;
+            case ALERT_NOTHING:
+                break;
+        }
+    }
+}
 
-        alerts_lock();
-        s_runtime.next_run = next_run;
-        alerts_unlock();
+esp_err_t alerts_init(bool (*is_online)(void)) {
+    if (s_task) {
+        return ESP_OK;
+    }
+    if (!is_online) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_is_online = is_online;
+    s_lock = xSemaphoreCreateMutex();
+    if (!s_lock) {
+        return ESP_ERR_NO_MEM;
+    }
+    static alert_saved_t saved;  // Read by the task when it starts
+    load(&saved);
+    s_status.last_sent = saved.sent ? saved.sent_epoch : 0;
+    if (xTaskCreate(alert_task, "alerts", TASK_STACK_BYTES, &saved, 3, &s_task) != pdPASS) {
+        s_task = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
 
-        if (next_run == 0) {
-            if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ALERTS_MIN_DELAY_MS))) {
-                continue;
+void alerts_get_status(alerts_status_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (!s_task) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_status;
+    out->enabled = s_config.enabled;
+    out->has_url = s_config.url[0] != '\0';
+    out->has_auth = s_config.auth[0] != '\0';
+    const char *host = strstr(s_config.url, "://");
+    if (host) {
+        host += 3;
+        size_t len = strcspn(host, "/?#");
+        for (size_t i = len; i > 0; --i) {
+            if (host[i - 1] == '@') {  // Never show credentials embedded in the address
+                host += i;
+                len -= i;
+                break;
             }
-            continue;
         }
-
-        int64_t diff_ms = (int64_t)(next_run - now_utc) * 1000LL;
-        if (diff_ms < (int64_t)ALERTS_MIN_DELAY_MS) {
-            diff_ms = ALERTS_MIN_DELAY_MS;
+        if (len >= sizeof(out->host)) {
+            len = sizeof(out->host) - 1;
         }
-
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(diff_ms))) {
-            continue;
-        }
-
-        alerts_lock();
-        alert_snapshot_t snapshot = s_snapshot;
-        bool snapshot_ok = s_snapshot_valid;
-        alerts_unlock();
-
-        if (!alerts_time_ready()) {
-            continue;
-        }
-
-        alerts_lock();
-        s_runtime.last_attempt = time(NULL);
-        s_runtime.sending = true;
-        s_runtime.last_attempt_failed = false;
-        s_runtime.last_error[0] = '\0';
-        alerts_unlock();
-
-        if (!snapshot_ok) {
-            ESP_LOGW(TAG, "Skipping alert: snapshot not yet available");
-            alerts_finalize_send(false, "Snapshot unavailable");
-            continue;
-        }
-
-        esp_err_t err = alerts_dispatch(&cfg, &snapshot);
-        if (err != ESP_OK) {
-            char err_msg[80];
-            snprintf(err_msg, sizeof(err_msg), "%s (%d)", esp_err_to_name(err), err);
-            alerts_finalize_send(false, err_msg);
-        } else {
-            alerts_finalize_send(true, NULL);
-        }
+        memcpy(out->host, host, len);
+        out->host[len] = '\0';
     }
+    xSemaphoreGive(s_lock);
 }
 
-static void alerts_finalize_send(bool success, const char *error_message) {
-    alerts_lock();
-    s_runtime.sending = false;
-    s_runtime.last_attempt_failed = !success;
-    if (success) {
-        s_runtime.last_success = true;
-        s_runtime.last_success_time = s_runtime.last_attempt;
-        s_runtime.last_error[0] = '\0';
-    } else {
-        if (error_message && *error_message) {
-            strncpy(s_runtime.last_error, error_message, sizeof(s_runtime.last_error) - 1);
-            s_runtime.last_error[sizeof(s_runtime.last_error) - 1] = '\0';
-        }
+esp_err_t alerts_configure(bool enabled, const char *url, const char *auth, const char **problem) {
+    *problem = "Alerts are not running";
+    if (!s_task) {
+        return ESP_ERR_INVALID_STATE;
     }
-    time_t now_utc;
-    time(&now_utc);
-    s_runtime.next_run = alerts_compute_next_run(now_utc, &s_config);
-    alerts_unlock();
-}
-
-static void alerts_notify_scheduler(void) {
-    if (s_scheduler_task) {
-        xTaskNotifyGive(s_scheduler_task);
+    if (url && url[0] && (strlen(url) > ALERTS_URL_MAX || !valid_url(url))) {
+        *problem = "Enter a webhook address that starts with https:// or http:// (up to 255 characters)";
+        return ESP_ERR_INVALID_ARG;
     }
-}
-
-static esp_err_t alerts_dispatch(const alert_config_t *cfg, const alert_snapshot_t *snapshot) {
-    if (!cfg || !snapshot) {
+    if (auth && (strlen(auth) > ALERTS_AUTH_MAX || strpbrk(auth, "\r\n"))) {
+        *problem = "The authorization value is not valid";
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (!cfg->webhook_url[0]) {
-        ESP_LOGW(TAG, "Alert webhook URL not configured");
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    const char *level_str = fluid_level_to_string(snapshot->fluid_level);
-    char payload[512];
-    snprintf(payload, sizeof(payload),
-             "{\"recipient\":\"%s\",\"fluid_level\":\"%s\",\"half_sensor_submerged\":%s,"
-             "\"empty_sensor_submerged\":%s,\"half_signal_high\":%s,\"empty_signal_high\":%s,"
-             "\"uptime_seconds\":%lu,\"power_source\":\"%s\"}",
-             cfg->recipient,
-             level_str ? level_str : "UNKNOWN",
-             snapshot->half_submerged ? "true" : "false",
-             snapshot->empty_submerged ? "true" : "false",
-             snapshot->half_signal_high ? "true" : "false",
-             snapshot->empty_signal_high ? "true" : "false",
-             (unsigned long)snapshot->uptime_seconds,
-             snapshot->power_source);
-
-    esp_http_client_config_t http_cfg = {
-        .url = cfg->webhook_url,
-        .timeout_ms = ALERTS_WEBHOOK_TIMEOUT_MS,
-        .method = HTTP_METHOD_POST,
-        .transport_type = HTTP_TRANSPORT_OVER_SSL,
-        .skip_cert_common_name_check = true,
-    };
-
-    if (strncasecmp(cfg->webhook_url, "http://", 7) == 0) {
-        http_cfg.transport_type = HTTP_TRANSPORT_OVER_TCP;
-    }
-
-    esp_http_client_handle_t client = esp_http_client_init(&http_cfg);
-    if (!client) {
-        return ESP_ERR_NO_MEM;
-    }
-
-    esp_http_client_set_header(client, "Content-Type", "application/json");
-    if (cfg->auth_header[0]) {
-        esp_http_client_set_header(client, "Authorization", cfg->auth_header);
-    }
-
-    esp_http_client_set_post_field(client, payload, strlen(payload));
-
-    esp_err_t err = esp_http_client_perform(client);
-    if (err == ESP_OK) {
-        int status = esp_http_client_get_status_code(client);
-        if (status < 200 || status >= 300) {
-            ESP_LOGW(TAG, "Alert webhook returned HTTP %d", status);
-            err = ESP_FAIL;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t err = ESP_OK;
+    const char *new_url = url ? url : s_config.url;
+    const bool new_receiver = strcmp(new_url, s_config.url) != 0;
+    // The saved authorization value belongs to the old address: never send it anywhere else.
+    const char *new_auth = auth ? auth : new_receiver ? "" : s_config.auth;
+    if (enabled && !new_url[0]) {
+        *problem = "Enter a webhook address first";
+        err = ESP_ERR_INVALID_ARG;
+    } else {
+        *problem = "The settings could not be saved to flash";
+        nvs_handle_t h;
+        err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
+        if (err == ESP_OK) {
+            if (new_receiver) {
+                err = nvs_erase_key(h, "auth");  // First, in case the power fails before the rest is written
+                err = err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+                if (err == ESP_OK) err = nvs_commit(h);
+            }
+            if (err == ESP_OK) err = nvs_set_u8(h, "enabled", enabled);
+            if (err == ESP_OK) err = nvs_set_str(h, "url", new_url);
+            if (err == ESP_OK) err = nvs_set_str(h, "auth", new_auth);
+            if (err == ESP_OK) err = nvs_commit(h);
+            nvs_close(h);
+        }
+        if (err == ESP_OK) {
+            s_config.enabled = enabled;
+            if (new_auth != s_config.auth) {
+                strlcpy(s_config.auth, new_auth, sizeof(s_config.auth));
+            }
+            if (new_receiver) {
+                strlcpy(s_config.url, new_url, sizeof(s_config.url));
+                s_new_receiver = true;
+            }
+            s_retry_now = true;
+            *problem = NULL;
         }
     }
-
-    esp_http_client_cleanup(client);
+    xSemaphoreGive(s_lock);
     return err;
+}
+
+esp_err_t alerts_send_test(void) {
+    if (!s_task) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool ready = s_config.url[0] != '\0';
+    if (ready) {
+        s_status.sending = true;
+        s_status.last_result[0] = '\0';
+    }
+    xSemaphoreGive(s_lock);
+    if (!ready) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xTaskNotifyGive(s_task);
+    return ESP_OK;
 }

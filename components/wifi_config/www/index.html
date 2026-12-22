@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MatrixFluid</title>
+<style>
+:root { color-scheme: light dark; --bg:#f3f5f4; --card:#fff; --text:#17211d; --muted:#5b6963; --line:#d5dcd8; --accent:#0f6b4f; --on-accent:#fff; --ok:#14804a; --warn:#946200; --bad:#b3261e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#101513; --card:#19211d; --text:#e8eeeb; --muted:#9daca5; --line:#2e3a34; --accent:#57c79b; --on-accent:#06251a; --ok:#5fd394; --warn:#f0b94a; --bad:#ff8a80; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,-apple-system,sans-serif; }
+main { max-width:640px; margin:0 auto; padding:16px 16px 64px; }
+h1 { font-size:1.1rem; margin:8px 0 16px; }
+h2 { font-size:1rem; margin:0 0 12px; }
+section, details { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:12px; }
+summary { font-weight:600; cursor:pointer; min-height:28px; }
+details[open] summary { margin-bottom:12px; }
+#level { font-size:2.4rem; font-weight:700; line-height:1.15; }
+.ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+.muted { color:var(--muted); font-size:.9rem; }
+.row { display:flex; justify-content:space-between; gap:16px; padding:8px 0; border-top:1px solid var(--line); }
+.row:first-of-type { border-top:0; }
+.row span:last-child { text-align:right; overflow-wrap:anywhere; }
+label { display:block; margin:12px 0 4px; font-weight:600; font-size:.92rem; }
+label.check { display:flex; gap:10px; align-items:center; min-height:44px; margin:4px 0; }
+input[type=text], input[type=password], input[type=number] { width:100%; min-height:44px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font:inherit; }
+input[type=checkbox] { width:22px; height:22px; accent-color:var(--accent); }
+input[type=range], input[type=file] { width:100%; min-height:44px; accent-color:var(--accent); }
+button { min-height:44px; padding:8px 18px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:var(--on-accent); font:inherit; font-weight:600; cursor:pointer; }
+button.plain { background:transparent; color:var(--accent); }
+button:disabled { opacity:.5; cursor:default; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+.actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+progress { width:100%; height:12px; margin-top:12px; accent-color:var(--accent); }
+pre { max-height:320px; overflow:auto; background:var(--bg); border-radius:8px; padding:12px; font-size:.78rem; white-space:pre-wrap; overflow-wrap:anywhere; }
+#toast { position:fixed; left:16px; right:16px; bottom:16px; max-width:608px; margin:0 auto; padding:12px 16px; border-radius:8px; background:var(--text); color:var(--bg); }
+[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1>MatrixFluid</h1>
+
+<p id="offline" class="bad" role="status" hidden>Not connected to the device. Retrying.</p>
+<section id="safe-note" hidden><strong class="bad">Safe mode.</strong> The device crashed several times in a row, so only this page and firmware updates are running. Install a working version, or switch the power off and on to try again.</section>
+<section id="demo-note" hidden><strong class="warn">Demo mode is on.</strong> The LED display is cycling through examples. The level below is real.</section>
+
+<section>
+  <div id="level" aria-live="polite">Loading</div>
+  <div id="level-note" class="muted"></div>
+  <div class="actions"><button id="show" type="button">Show on display</button></div>
+</section>
+
+<section>
+  <h2>Sensors</h2>
+  <div id="sensors"></div>
+  <div class="row"><span>Next scheduled display</span><span id="next"></span></div>
+  <div class="row"><span>Running for</span><span id="uptime"></span></div>
+  <div class="row"><span>Last restart</span><span id="restart"></span></div>
+</section>
+
+<details>
+  <summary>Display settings</summary>
+  <form id="config-form">
+    <label class="check"><input type="checkbox" id="periodic"> Show the level on a schedule</label>
+    <label for="interval">Every (minutes)</label>
+    <input type="number" id="interval" min="1" max="60" required inputmode="numeric">
+    <label for="duration">Stay on for (seconds)</label>
+    <input type="number" id="duration" min="1" max="30" required inputmode="numeric">
+    <label for="brightness">Brightness: <span id="brightness-value"></span> of 5</label>
+    <input type="range" id="brightness" min="1" max="5">
+    <label class="check"><input type="checkbox" id="demo"> Demo mode</label>
+    <div class="actions"><button>Save display settings</button></div>
+  </form>
+</details>
+
+<details>
+  <summary>Home Wi-Fi</summary>
+  <div class="row"><span>Status</span><span id="wifi-state"></span></div>
+  <form id="wifi-form">
+    <label class="check"><input type="checkbox" id="wifi-enabled"> Connect to home Wi-Fi</label>
+    <label for="ssid">Network name</label>
+    <input type="text" id="ssid" maxlength="32" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <label for="password">Password</label>
+    <input type="password" id="password" maxlength="64" autocomplete="off" aria-describedby="password-help">
+    <div id="password-help" class="muted">Leave empty to keep the saved password for this network.</div>
+    <label class="check"><input type="checkbox" id="wifi-open"> This network has no password</label>
+    <div class="actions">
+      <button>Save Wi-Fi settings</button>
+      <button type="button" class="plain" id="forget">Forget this network</button>
+    </div>
+  </form>
+</details>
+
+<details>
+  <summary>This device's own network</summary>
+  <p class="muted">Join <strong id="ap-ssid"></strong> to reach this page when home Wi-Fi is out of range. <span id="ap-default" class="warn">It still uses the original password, which is public.</span></p>
+  <form id="ap-form">
+    <label for="ap-password">New password (8 to 63 characters)</label>
+    <input type="text" id="ap-password" minlength="8" maxlength="63" required autocapitalize="none" autocorrect="off" spellcheck="false">
+    <div class="actions"><button>Change password</button></div>
+  </form>
+</details>
+
+<details>
+  <summary>Low-level alert</summary>
+  <p class="muted">Sends a message when the tank is low and home Wi-Fi is in range, at most once a day. Works with Slack, Discord and other webhooks.</p>
+  <div class="row"><span>State</span><span id="alert-state"></span></div>
+  <div class="row"><span>Last alert</span><span id="alert-sent"></span></div>
+  <div class="row"><span>Latest result</span><span id="alert-result"></span></div>
+  <form id="alert-form">
+    <label class="check"><input type="checkbox" id="alert-enabled"> Send an alert when the tank is low</label>
+    <label for="alert-url">Webhook address</label>
+    <input type="text" id="alert-url" maxlength="255" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="alert-help">
+    <label for="alert-auth">Authorization value (optional)</label>
+    <input type="password" id="alert-auth" maxlength="255" autocomplete="off" aria-describedby="alert-help">
+    <div id="alert-help" class="muted">Leave these empty to keep the saved values. They are never shown here. A new address needs its authorization value again.</div>
+    <div class="actions">
+      <button>Save alert settings</button>
+      <button type="button" class="plain" id="alert-test">Send a test</button>
+      <button type="button" class="plain" id="alert-remove">Remove address</button>
+    </div>
+  </form>
+</details>
+
+<details id="firmware">
+  <summary>Firmware</summary>
+  <div class="row"><span>Version</span><span id="version"></span></div>
+  <div class="row"><span>Built</span><span id="built"></span></div>
+  <div class="row"><span>State</span><span id="fw-state"></span></div>
+  <p id="github-message" class="muted" role="status"></p>
+  <progress id="github-progress" max="100" value="0" hidden></progress>
+  <div class="actions">
+    <button type="button" class="plain" id="github-check">Check for updates</button>
+    <button type="button" id="github-install" hidden></button>
+  </div>
+  <form id="ota-form">
+    <label for="file">Firmware file (.bin)</label>
+    <input type="file" id="file" accept=".bin" required>
+    <progress id="progress" max="100" value="0" hidden></progress>
+    <p id="ota-message" class="muted" role="status"></p>
+    <div class="actions"><button id="install">Install</button></div>
+  </form>
+</details>
+
+<details id="diagnostics">
+  <summary>Diagnostics</summary>
+  <div id="crash" hidden>
+    <p class="bad" id="crash-text"></p>
+    <div class="actions"><button type="button" class="plain" id="clear-crash">Clear crash record</button></div>
+  </div>
+  <div class="actions">
+    <button type="button" class="plain" id="load-logs">Load recent log</button>
+    <button type="button" class="plain" id="load-health">Check memory and tasks</button>
+  </div>
+  <pre id="output" hidden></pre>
+</details>
+</main>
+<div id="toast" role="status" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const LEVELS = {
+  FULL: ['Full', 'ok'], ABOVE_HALF: ['Above half', 'ok'], BELOW_HALF: ['Below half', 'warn'],
+  NEAR_EMPTY: ['Low', 'bad'], EMPTY: ['Low', 'bad'], SENSOR_ERROR: ['Sensor problem', 'bad']
+};
+let last = null;        // Latest status
+let updating = null;    // {since, slot, uncertain} while waiting for the result of an update
+const edited = new Set();
+
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { $('toast').hidden = true; }, 5000);
+}
+function duration(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : m ? `${m} min ${s % 60} s` : `${s} s`;
+}
+async function post(path, data) {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'X-MatrixFluid': '1', 'Content-Type': 'application/json' },
+    body: data === undefined ? undefined : JSON.stringify(data)
+  });
+  if (!r.ok) throw new Error(await r.text() || `Error ${r.status}`);
+}
+// Runs an action, and only reports success if the device confirmed it.
+async function act(button, work, done) {
+  button.disabled = true;
+  try { await work(); toast(done); }
+  catch (e) { toast(e instanceof TypeError ? 'No answer from the device. Check your connection and try again.' : e.message); }
+  finally { button.disabled = false; refresh(); }
+}
+
+function row(name, value, cls) {
+  const r = document.createElement('div'), a = document.createElement('span'), b = document.createElement('span');
+  r.className = 'row'; a.textContent = name; b.textContent = value; b.className = cls || '';
+  r.append(a, b);
+  return r;
+}
+
+function render(s) {
+  const safe = s.restart.safe_mode;
+  const [name, cls] = safe ? ['Not measured', 'warn'] : LEVELS[s.level] || ['Unknown', 'bad'];
+  $('level').textContent = name;
+  $('level').className = cls;
+  $('show').disabled = safe;
+  $('level-note').textContent = safe ? '' : s.level === 'SENSOR_ERROR'
+    ? 'The upper sensor reads wet while a lower one reads dry. Check the wiring and sensor positions.'
+    : s.display.working ? '' : 'The LED display is not working. The portal and updates still are.';
+  $('safe-note').hidden = !s.restart.safe_mode;
+  $('demo-note').hidden = !s.config.demo_enabled || s.restart.safe_mode;
+  $('sensors').replaceChildren(...s.sensors.map(x => row(`${x.name} (GPIO${x.gpio})`, safe ? 'Not measured' : x.wet ? 'Wet' : 'Dry')));
+  $('next').textContent = safe ? 'Off in safe mode' : s.config.periodic_enabled ? `in ${duration(s.display.next_s)}` : 'Off';
+  $('uptime').textContent = duration(s.uptime_s);
+  $('restart').textContent = s.restart.reason;
+  $('restart').className = s.restart.unexpected ? 'bad' : '';
+
+  if (!edited.has('config-form')) {
+    $('periodic').checked = s.config.periodic_enabled;
+    $('interval').value = Math.round(s.config.interval_s / 60);
+    $('duration').value = s.config.duration_s;
+    $('brightness').value = s.config.brightness;
+    $('brightness-value').textContent = s.config.brightness;
+    $('demo').checked = s.config.demo_enabled;
+  }
+  if (!edited.has('wifi-form')) {
+    $('wifi-enabled').checked = s.wifi.enabled;
+    $('ssid').value = s.wifi.ssid;
+  }
+  $('forget').disabled = !s.wifi.has_credentials;
+  $('wifi-state').textContent = s.wifi.connected ? `Connected, ${s.wifi.ip}` : safe ? 'Off in safe mode'
+    : !s.wifi.enabled ? 'Off' : s.wifi.last_error ? s.wifi.last_error : 'Connecting';
+  $('wifi-state').className = s.wifi.connected ? 'ok' : s.wifi.enabled && s.wifi.last_error ? 'bad' : '';
+  $('ap-ssid').textContent = s.wifi.ap_ssid;
+  $('ap-default').hidden = !s.wifi.ap_password_is_default;
+
+  const f = s.firmware;
+  $('version').textContent = f.version;
+  $('built').textContent = f.built;
+  $('fw-state').textContent = f.confirming ? 'New version, being checked' : f.rolled_back ? `Confirmed. ${f.rolled_back} was undone` : 'Confirmed';
+  $('fw-state').className = f.confirming || f.rolled_back ? 'warn' : 'ok';
+  renderGithub(s.github, f);
+  renderAlerts(s.alerts);
+  $('crash').hidden = !s.restart.has_crash;
+  $('crash-text').textContent = `A crash was recorded in task "${s.restart.crash_task}". ${s.restart.crash_reason}`;
+
+  if (updating) {
+    const finished = text => {
+      $('ota-message').textContent = text;
+      $('progress').hidden = true;
+      $('ota-form').reset();
+      updating = null;
+    };
+    const restarted = s.uptime_s * 1000 < Date.now() - updating.since;
+    if (f.slot !== updating.slot) {   // Each update runs from the other slot
+      if (f.confirming) $('ota-message').textContent = `${f.version} has started and is being checked. Keep the power on for about a minute.`;
+      else finished(`Update complete. Now running ${f.version}.`);
+    } else if (restarted) {
+      finished(`The update was not completed${f.rolled_back ? `, and ${f.rolled_back} was undone` : ''}. Still running ${f.version}.`);
+    } else if (updating.uncertain && !f.busy) {
+      finished('The upload was interrupted. The firmware is unchanged. Try again.');
+    }
+  }
+  $('install').disabled = !!updating || !!refresh.uploading || f.confirming || f.busy;
+}
+
+function renderGithub(g, f) {
+  const busy = ['checking', 'installing', 'restarting'].includes(g.state);
+  $('github-check').disabled = busy;
+  $('github-install').hidden = g.state !== 'available';
+  $('github-install').textContent = `Install ${g.release}`;
+  $('github-progress').hidden = g.state !== 'installing';
+  $('github-progress').value = g.percent;
+  $('github-message').className = g.state === 'failed' ? 'bad' : 'muted';
+  $('github-message').textContent = {
+    checking: 'Checking GitHub for a newer version.',
+    up_to_date: `Up to date. The newest release is ${g.release}.`,
+    available: `${g.release} is available. You have ${f.version}.`,
+    installing: `Installing ${g.release}. Keep the power on.`,
+    restarting: 'Installed. The device is restarting.',
+    failed: g.error
+  }[g.state] || '';
+  if (updating && updating.github && g.state === 'failed') updating = null;
+  // Compare with the version that was shown: a late answer from before the press also says "available".
+  if (updating && updating.github && g.state === 'available' && g.release !== updating.shown) {
+    updating = null;
+    toast(`${g.release} was published in the meantime. Press Install again to get it.`);
+  }
+}
+function renderAlerts(a) {
+  $('alert-state').textContent = a.enabled ? `On, sends to ${a.host}` : a.has_url ? `Off, saved for ${a.host}` : 'Off';
+  $('alert-sent').textContent = a.last_sent ? new Date(a.last_sent * 1000).toLocaleString() : 'None';
+  $('alert-result').textContent = a.sending ? 'Sending' : a.last_result || 'None since the last restart';
+  $('alert-test').disabled = !a.has_url || a.sending;
+  $('alert-remove').disabled = !a.has_url;
+  if (!edited.has('alert-form')) $('alert-enabled').checked = a.enabled;
+}
+
+async function refresh() {
+  if (refresh.running) return;
+  refresh.running = true;
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 4000);
+  try {
+    const r = await fetch('/api/status', { cache: 'no-store', signal: stop.signal });
+    if (!r.ok) {
+      $('offline').textContent = await r.text();
+      $('offline').hidden = false;
+      return;
+    }
+    last = await r.json();
+    $('offline').textContent = 'Not connected to the device. Retrying.';
+    $('offline').hidden = true;
+    render(last);
+  } catch (e) {
+    $('offline').hidden = !!updating || refresh.uploading;
+  } finally { clearTimeout(timer); refresh.running = false; }
+}
+
+['config-form', 'wifi-form', 'alert-form'].forEach(id => $(id).addEventListener('input', () => edited.add(id)));
+$('brightness').addEventListener('input', () => { $('brightness-value').textContent = $('brightness').value; });
+$('show').addEventListener('click', e => act(e.target, () => post('/api/trigger'), 'Showing the level on the display'));
+
+$('config-form').addEventListener('submit', e => {
+  e.preventDefault();
+  act(e.submitter, async () => {
+    await post('/api/config', {
+      periodic_enabled: $('periodic').checked, interval_s: $('interval').valueAsNumber * 60,
+      duration_s: $('duration').valueAsNumber, brightness: $('brightness').valueAsNumber, demo_enabled: $('demo').checked
+    });
+    edited.delete('config-form');
+  }, 'Display settings saved');
+});
+
+$('wifi-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const data = { enabled: $('wifi-enabled').checked, ssid: $('ssid').value };
+  if ($('wifi-open').checked) data.password = ''; else if ($('password').value) data.password = $('password').value;
+  act(e.submitter, async () => {
+    await post('/api/wifi', data);
+    edited.delete('wifi-form');
+    $('password').value = '';
+    $('wifi-open').checked = false;
+  }, 'Wi-Fi settings saved');
+});
+$('forget').addEventListener('click', e => act(e.target, async () => {
+  await post('/api/wifi', { forget: true });
+  edited.delete('wifi-form');
+}, 'Network forgotten'));
+$('ap-form').addEventListener('submit', e => {
+  e.preventDefault();
+  act(e.submitter, async () => { await post('/api/ap', { password: $('ap-password').value }); $('ap-form').reset(); },
+    'Password saved. Rejoin the network with the new one');
+});
+
+$('alert-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const data = { enabled: $('alert-enabled').checked };
+  if ($('alert-url').value.trim()) data.url = $('alert-url').value.trim();
+  if ($('alert-auth').value) data.auth = $('alert-auth').value;
+  act(e.submitter, async () => {
+    await post('/api/alerts', data);
+    edited.delete('alert-form');
+    $('alert-url').value = $('alert-auth').value = '';
+  }, 'Alert settings saved');
+});
+$('alert-test').addEventListener('click', e => act(e.target, () => post('/api/alerts/test'), 'Sending a test. See "Latest result"'));
+$('alert-remove').addEventListener('click', e => act(e.target, async () => {
+  await post('/api/alerts', { enabled: false, url: '', auth: '' });
+  edited.delete('alert-form');
+}, 'Webhook address removed'));
+$('github-check').addEventListener('click', e => act(e.target, () => post('/api/github/check'), 'Checking for updates'));
+$('github-install').addEventListener('click', e => act(e.target, async () => {
+  const before = last;
+  await post('/api/github/install');
+  updating = { since: Date.now(), slot: before.firmware.slot, shown: before.github.release, github: true };
+}, 'Installing. Keep the power on'));
+
+$('ota-form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (!last) return toast('No answer from the device yet. Try again in a moment.');
+  const file = $('file').files[0], slot = last.firmware.slot, x = new XMLHttpRequest();
+  const fail = text => {
+    refresh.uploading = false;
+    $('ota-message').textContent = text;
+    $('progress').hidden = true;
+    $('install').disabled = false;
+  };
+  refresh.uploading = true;
+  $('install').disabled = true;
+  $('progress').hidden = false;
+  $('progress').value = 0;
+  $('ota-message').textContent = 'Uploading. Keep this page open.';
+  x.upload.onprogress = p => { if (p.lengthComputable) $('progress').value = 100 * p.loaded / p.total; };
+  x.onload = () => {
+    if (x.status !== 200) return fail(x.responseText || `Error ${x.status}`);
+    refresh.uploading = false;
+    updating = { since: Date.now(), slot };
+    $('ota-message').textContent = 'Installed. The device is restarting.';
+  };
+  // The connection can also drop after the new firmware was accepted, so ask the device what happened.
+  x.onerror = () => {
+    refresh.uploading = false;
+    updating = { since: Date.now(), slot, uncertain: true };
+    $('ota-message').textContent = 'The connection was lost. Checking the device.';
+  };
+  x.open('POST', '/api/ota');
+  x.setRequestHeader('X-MatrixFluid', '1');
+  x.setRequestHeader('Content-Type', 'application/octet-stream');
+  x.send(file);
+});
+
+async function show(path, format) {
+  try {
+    const r = await fetch(path, { cache: 'no-store' });
+    $('output').textContent = format(await r.text());
+    $('output').hidden = false;
+    $('output').scrollTop = $('output').scrollHeight;
+  } catch (e) { toast('No answer from the device. Check your connection and try again.'); }
+}
+$('load-logs').addEventListener('click', () => show('/api/logs', t => t));
+$('load-health').addEventListener('click', () => show('/api/health', t => JSON.stringify(JSON.parse(t), null, 2)));
+$('clear-crash').addEventListener('click', e => act(e.target, () => post('/api/crash/clear'), 'Crash record cleared'));
+
+refresh();
+setInterval(() => { if (!document.hidden && !refresh.uploading) refresh(); }, 3000);
+</script>
+</body>
+</html>

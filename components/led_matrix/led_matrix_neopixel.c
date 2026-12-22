@@ -12,6 +12,7 @@
 #include "esp_check.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include <string.h>
 
@@ -23,11 +24,11 @@ const led_color_t LED_COLOR_YELLOW = {255, 255, 0};
 const led_color_t LED_COLOR_RED    = {255, 0, 0};
 const led_color_t LED_COLOR_OFF    = {0, 0, 0};
 
-// Pattern definitions (8x8 bit patterns)
-static const uint64_t PATTERN_GREEN_CHECK_BITS = 0x0018243C7E7E3C18ULL;
-static const uint64_t PATTERN_YELLOW_WARN_BITS = 0x3C7EFFFFFFFF7E3CULL;
-static const uint64_t PATTERN_RED_STOP_BITS     = 0xFFE7C3C3C3E7FFULL;
-static const uint64_t PATTERN_ERROR_X_BITS      = 0xC3663C183C66C3ULL;
+// Icons, one byte per row, most significant bit on the left
+static const uint8_t ICON_CHECK[LED_MATRIX_HEIGHT] = {0x00, 0x01, 0x03, 0x86, 0xCC, 0x78, 0x30, 0x00};
+static const uint8_t ICON_WARN[LED_MATRIX_HEIGHT]  = {0x18, 0x3C, 0x24, 0x66, 0x66, 0xFF, 0xE7, 0xFF};
+static const uint8_t ICON_STOP[LED_MATRIX_HEIGHT]  = {0x3C, 0x7E, 0xFF, 0x81, 0x81, 0xFF, 0x7E, 0x3C};
+static const uint8_t ICON_ERROR[LED_MATRIX_HEIGHT] = {0xC3, 0xE7, 0x7E, 0x3C, 0x3C, 0x7E, 0xE7, 0xC3};
 
 #define FONT5X7_WIDTH   5
 #define FONT5X7_HEIGHT  7
@@ -137,7 +138,21 @@ static struct {
     neopixel_handle_t neopixel;
     uint8_t current_brightness;
     bool initialized;
+    SemaphoreHandle_t lock;  // Frames and clears from different tasks must not interleave
 } led_state = {0};
+
+static esp_err_t led_lock(void) {
+    ESP_RETURN_ON_FALSE(led_state.initialized, ESP_ERR_INVALID_STATE, TAG, "not initialized");
+    return xSemaphoreTake(led_state.lock, pdMS_TO_TICKS(500)) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+static void led_unlock(void) {
+    xSemaphoreGive(led_state.lock);
+}
+
+bool led_matrix_is_ready(void) {
+    return led_state.initialized;
+}
 
 /**
  * @brief Convert X,Y coordinates to linear buffer index
@@ -146,21 +161,11 @@ static inline uint8_t xy_to_index(uint8_t x, uint8_t y) {
     return y * LED_MATRIX_WIDTH + x;
 }
 
-/**
- * @brief Set pattern from 64-bit bitmap
- */
-static void set_pattern_from_bitmap(uint64_t bitmap, uint32_t color) {
+static void set_icon(const uint8_t rows[LED_MATRIX_HEIGHT], uint32_t color) {
     for (int y = 0; y < LED_MATRIX_HEIGHT; y++) {
         for (int x = 0; x < LED_MATRIX_WIDTH; x++) {
-            uint8_t bit_pos = y * 8 + x;
-            bool pixel_on = (bitmap >> (63 - bit_pos)) & 1;
-            uint8_t index = xy_to_index(x, y);
-
-            if (pixel_on) {
-                neopixel_set_pixel_color(led_state.neopixel, index, color);
-            } else {
-                neopixel_set_pixel_color(led_state.neopixel, index, NEOPIXEL_COLOR_OFF);
-            }
+            const bool on = rows[y] & (0x80 >> x);
+            neopixel_set_pixel_color(led_state.neopixel, xy_to_index(x, y), on ? color : NEOPIXEL_COLOR_OFF);
         }
     }
 }
@@ -232,6 +237,11 @@ esp_err_t led_matrix_init(const led_config_t *config) {
         ESP_RETURN_ON_ERROR(ret, TAG, "Failed to begin NeoPixel");
     }
 
+    led_state.lock = xSemaphoreCreateMutex();
+    if (!led_state.lock) {
+        neopixel_deinit(led_state.neopixel);
+        return ESP_ERR_NO_MEM;
+    }
     led_state.initialized = true;
 
     // CRITICAL: Send immediate "all LEDs off" to hardware
@@ -250,7 +260,7 @@ esp_err_t led_matrix_init(const led_config_t *config) {
     return ESP_OK;
 }
 
-esp_err_t led_matrix_show_pattern(led_pattern_t pattern, uint8_t brightness) {
+static esp_err_t show_pattern_locked(led_pattern_t pattern, uint8_t brightness) {
     ESP_RETURN_ON_FALSE(led_state.initialized, ESP_ERR_INVALID_STATE, TAG, "not initialized");
 
     // Safety check brightness
@@ -269,22 +279,22 @@ esp_err_t led_matrix_show_pattern(led_pattern_t pattern, uint8_t brightness) {
             break;
 
         case PATTERN_GREEN_CHECK:
-            set_pattern_from_bitmap(PATTERN_GREEN_CHECK_BITS, NEOPIXEL_COLOR_GREEN);
+            set_icon(ICON_CHECK, NEOPIXEL_COLOR_GREEN);
             ret = neopixel_show(led_state.neopixel);
             break;
 
         case PATTERN_YELLOW_WARN:
-            set_pattern_from_bitmap(PATTERN_YELLOW_WARN_BITS, NEOPIXEL_COLOR_YELLOW);
+            set_icon(ICON_WARN, NEOPIXEL_COLOR_YELLOW);
             ret = neopixel_show(led_state.neopixel);
             break;
 
         case PATTERN_RED_STOP:
-            set_pattern_from_bitmap(PATTERN_RED_STOP_BITS, NEOPIXEL_COLOR_RED);
+            set_icon(ICON_STOP, NEOPIXEL_COLOR_RED);
             ret = neopixel_show(led_state.neopixel);
             break;
 
         case PATTERN_ERROR_BLINK:
-            set_pattern_from_bitmap(PATTERN_ERROR_X_BITS, NEOPIXEL_COLOR_RED);
+            set_icon(ICON_ERROR, NEOPIXEL_COLOR_RED);
             ret = neopixel_show(led_state.neopixel);
             break;
 
@@ -312,10 +322,22 @@ esp_err_t led_matrix_show_pattern(led_pattern_t pattern, uint8_t brightness) {
     return ret;
 }
 
-esp_err_t led_matrix_clear(void) {
-    ESP_RETURN_ON_FALSE(led_state.initialized, ESP_ERR_INVALID_STATE, TAG, "not initialized");
+esp_err_t led_matrix_show_pattern(led_pattern_t pattern, uint8_t brightness) {
+    esp_err_t err = led_lock();
+    if (err == ESP_OK) {
+        err = show_pattern_locked(pattern, brightness);
+        led_unlock();
+    }
+    return err;
+}
 
-    return neopixel_clear(led_state.neopixel);
+esp_err_t led_matrix_clear(void) {
+    esp_err_t err = led_lock();
+    if (err == ESP_OK) {
+        err = neopixel_clear(led_state.neopixel);
+        led_unlock();
+    }
+    return err;
 }
 
 int led_matrix_measure_text(const char *text) {
@@ -334,7 +356,7 @@ int led_matrix_measure_text(const char *text) {
     return width;
 }
 
-esp_err_t led_matrix_draw_text_frame(const char *text, int16_t offset_x,
+static esp_err_t draw_text_locked(const char *text, int16_t offset_x,
                                      led_color_t color, uint8_t brightness) {
     ESP_RETURN_ON_FALSE(led_state.initialized, ESP_ERR_INVALID_STATE, TAG, "not initialized");
     ESP_RETURN_ON_FALSE(text != NULL, ESP_ERR_INVALID_ARG, TAG, "text is NULL");
@@ -382,55 +404,17 @@ esp_err_t led_matrix_draw_text_frame(const char *text, int16_t offset_x,
     return neopixel_show(led_state.neopixel);
 }
 
-esp_err_t led_matrix_set_pixel(uint8_t x, uint8_t y, led_color_t color) {
-    ESP_RETURN_ON_FALSE(led_state.initialized, ESP_ERR_INVALID_STATE, TAG, "not initialized");
-    ESP_RETURN_ON_FALSE(x < LED_MATRIX_WIDTH && y < LED_MATRIX_HEIGHT,
-                        ESP_ERR_INVALID_ARG, TAG, "coordinates out of bounds");
-
-    uint8_t index = xy_to_index(x, y);
-    uint32_t neo_color = neopixel_color(color.r, color.g, color.b);
-
-    return neopixel_set_pixel_color(led_state.neopixel, index, neo_color);
-}
-
-esp_err_t led_matrix_update(void) {
-    ESP_RETURN_ON_FALSE(led_state.initialized, ESP_ERR_INVALID_STATE, TAG, "not initialized");
-
-    return neopixel_show(led_state.neopixel);
-}
-
-esp_err_t led_matrix_set_brightness(uint8_t brightness) {
-    ESP_RETURN_ON_FALSE(led_state.initialized, ESP_ERR_INVALID_STATE, TAG, "not initialized");
-
-    if (brightness > LED_MAX_BRIGHTNESS) {
-        ESP_LOGW(TAG, "Brightness limited from %d to %d for safety", brightness, LED_MAX_BRIGHTNESS);
-        brightness = LED_MAX_BRIGHTNESS;
+esp_err_t led_matrix_draw_text_frame(const char *text, int16_t offset_x,
+                                     led_color_t color, uint8_t brightness) {
+    esp_err_t err = led_lock();
+    if (err == ESP_OK) {
+        err = draw_text_locked(text, offset_x, color, brightness);
+        led_unlock();
     }
-
-    led_state.current_brightness = brightness;
-    ESP_LOGI(TAG, "Brightness set to %d", brightness);
-
-    return neopixel_set_brightness(led_state.neopixel, brightness);
+    return err;
 }
 
 uint8_t led_matrix_get_brightness(void) {
     return led_state.initialized ? neopixel_get_brightness(led_state.neopixel) : 0;
 }
 
-esp_err_t led_matrix_deinit(void) {
-    if (!led_state.initialized) {
-        return ESP_OK;
-    }
-
-    // Clear display first
-    neopixel_clear(led_state.neopixel);
-
-    // Deinitialize NeoPixel
-    esp_err_t ret = neopixel_deinit(led_state.neopixel);
-    led_state.neopixel = NULL;
-
-    led_state.initialized = false;
-    ESP_LOGI(TAG, "LED matrix deinitialized");
-
-    return ret;
-}

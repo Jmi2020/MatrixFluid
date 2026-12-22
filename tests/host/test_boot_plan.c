@@ -192,12 +192,15 @@ static void explore(boot_record_t r) {
                 boot_step_end(&x);
                 if (at == 2 * started) break;
             }
+            CHECK(boot_record_usable(&x));  // crash_info.c checks the record before boot_restarted()
             boot_restarted(&x, dip ? RESTART_POWER_DIP : RESTART_CRASH);
             if (dip) {
                 CHECK(x.crashes == r.crashes && x.blamed == r.blamed);  // A power dip blames nothing
             } else {
+                CHECK(x.crashes == r.crashes + 1);                      // The series never starts over by itself
                 CHECK(x.blamed == (r.blamed | starting));               // Exactly the step that was starting
             }
+            CHECK((x.tried & r.tried) == r.tried);  // A step's one try is never given back within the series
             // In last-resort mode every start that runs a step uses up that step's one try, so at most
             // NSTEPS such starts happen before nothing optional runs at all
             if (mode == BOOT_LAST_RESORT && started) CHECK(__builtin_popcount(x.tried) > __builtin_popcount(r.tried));

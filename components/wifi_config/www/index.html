@@ -208,6 +208,7 @@ function safeText(r) {
     ? 'Safe mode crashed too, so the device starts as little as it can: this page and firmware updates.'
     : 'The device crashed several times in a row, so the level is not measured. This page and firmware updates still work.'];
   if (leftOut.length) parts.push(`Left out this time: ${leftOut.join(', ')}.`);
+  if (r.record_unreadable) parts.push('Reading the stored crash record crashed the device: clear it under Diagnostics.');
   if (crashed.includes('LEDs')) {
     parts.push('The LEDs crashed the device while being switched off, so they may stay lit until the power is cut.');
   }
@@ -275,7 +276,7 @@ function render(s) {
   const unreadable = s.restart.record_unreadable;
   $('crash').hidden = !s.restart.has_crash && !unreadable;
   $('crash-text').textContent = unreadable
-    ? 'Reading the stored crash record crashed the device. Clearing it may stop the crashes.'
+    ? 'A crash record is stored but was not read, because reading one crashed the device. Clearing it may stop the crashes.'
     : `A crash was recorded in task "${s.restart.crash_task}". ${s.restart.crash_reason}`;
 
   if (updating) {

@@ -243,6 +243,7 @@ static esp_err_t on_status(httpd_req_t *req) {
     cJSON_AddStringToObject(restart, "reason", crash->restart_reason);
     cJSON_AddBoolToObject(restart, "unexpected", crash->unexpected);
     cJSON_AddBoolToObject(restart, "has_crash", crash->has_crash);
+    cJSON_AddBoolToObject(restart, "record_unreadable", crash_info_record_unreadable());
     const boot_mode_t mode = crash_info_mode();
     cJSON_AddBoolToObject(restart, "safe_mode", mode != BOOT_NORMAL);
     cJSON_AddBoolToObject(restart, "last_resort", mode == BOOT_LAST_RESORT);

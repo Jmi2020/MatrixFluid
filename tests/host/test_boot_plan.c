@@ -55,6 +55,11 @@ static void test_modes(void) {
     boot_stable(&r);
     CHECK(r.crashes == 0 && r.blamed == 0 && r.tried == 0 && r.running == 0);
 
+    memset(&r, 0xA5, sizeof(r));  // Cleared directly, then a crash: nothing left over
+    boot_stable(&r);
+    boot_restarted(&r, RESTART_CRASH);
+    CHECK(r.crashes == 1 && r.blamed == 0 && r.tried == 0 && r.running == 0);
+
     r.crashes = UINT32_MAX;  // Never wraps back to normal mode
     boot_restarted(&r, RESTART_CRASH);
     CHECK(r.crashes == UINT32_MAX && boot_mode(&r) == BOOT_LAST_RESORT);
@@ -135,38 +140,79 @@ static void test_last_resort(void) {
     CHECK(boot_mode(&r) == BOOT_LAST_RESORT && !boot_step_begin(&r, BOOT_STEP_LEDS));
 }
 
-// Every possible crash sequence from power-on: where each boot crashes is chosen in every way.
-static int worst_boot;
-static void explore(boot_record_t r, int boot) {
-    boot_record_t plan = r;  // What this boot would start if nothing crashed
+static void test_usable(void) {
+    boot_record_t r = {0};
+    CHECK(boot_record_usable(&r));
+    r = after_crashes(6);
+    start_all(&r);
+    CHECK(boot_record_usable(&r));
+    r = after_crashes(4);
+    crash_during(&r, BOOT_STEP_LEDS);
+    CHECK(boot_record_usable(&r));
+    boot_record_t x = r;
+    CHECK(boot_step_begin(&x, BOOT_STEP_LOGS) && boot_record_usable(&x));  // While a step starts
+
+    // v1.0.0 keeps its magic number where `running` is now: a rollback to it and back leaves it there
+    x = r; x.running = 0x4D464331; CHECK(!boot_record_usable(&x));
+    x = r; x.running = BOOT_STEP_LEDS | BOOT_STEP_LOGS; CHECK(!boot_record_usable(&x));  // One step at a time
+    x = r; x.blamed = 1u << 3; CHECK(!boot_record_usable(&x));
+    x = r; x.tried = 0x80000000u; CHECK(!boot_record_usable(&x));
+    x = r; x.crashes = 0xA5A5A5A5u; CHECK(boot_record_usable(&x));  // Any count is possible; it saturates
+}
+
+// Every sequence from power-on: each start crashes or loses power before, during or after any step.
+// States are (crashes, blamed, tried); `running` is always 0 when a start begins. A start that crashes
+// before its first optional step (in Wi-Fi, say) cannot be helped by these rules, as in v1.0.0.
+#define MAX_CRASHES 16
+static bool seen[MAX_CRASHES][BOOT_STEPS_ALL + 1][BOOT_STEPS_ALL + 1];
+static int states;
+static void explore(boot_record_t r) {
+    CHECK(boot_record_usable(&r));
+    if (!boot_record_usable(&r) || r.crashes >= MAX_CRASHES || seen[r.crashes][r.blamed][r.tried]) return;
+    seen[r.crashes][r.blamed][r.tried] = true;
+    ++states;
+    boot_record_t plan = r;  // What this start would run if nothing went wrong
     const uint32_t wants = start_all(&plan);
-    if (wants && boot > worst_boot) worst_boot = boot;
-    if (boot >= 16) {
-        CHECK(wants == 0);
-        return;
-    }
     const boot_mode_t mode = boot_mode(&r);
+    CHECK(wants == (mode == BOOT_NORMAL ? BOOT_STEPS_ALL
+                    : mode == BOOT_SAFE ? BOOT_STEPS_ALL & ~r.blamed
+                                        : BOOT_STEPS_ALL & ~(r.blamed | r.tried)));
     const int planned = __builtin_popcount(wants);
-    for (int crash_at = 0; crash_at <= planned; ++crash_at) {  // While the n-th planned step starts, or after all
-        boot_record_t x = r;
-        const uint32_t blamed = x.blamed, tried = x.tried;
-        int started = 0;
-        for (int i = 0; i < NSTEPS; ++i) {
-            if (!boot_step_begin(&x, ORDER[i])) continue;
-            if (mode != BOOT_NORMAL) CHECK(!(blamed & ORDER[i]));       // A blamed step never runs again
-            if (mode == BOOT_LAST_RESORT) CHECK(!(tried & ORDER[i]));   // At most once in last-resort mode
-            if (started++ == crash_at) break;
-            boot_step_end(&x);
+    // Where it stops: 0 before the first step, 2k-1 while the k-th planned step starts, 2k just after it
+    for (int at = 0; at <= 2 * planned; ++at) {
+        for (int dip = 0; dip < 2; ++dip) {
+            boot_record_t x = r;
+            int started = 0;
+            uint32_t starting = 0;
+            for (int i = 0; i < NSTEPS && at > 0; ++i) {
+                if (!boot_step_begin(&x, ORDER[i])) continue;
+                if (mode != BOOT_NORMAL) CHECK(!(r.blamed & ORDER[i]));      // A blamed step never runs again
+                if (mode == BOOT_LAST_RESORT) CHECK(!(r.tried & ORDER[i]));  // At most once in last-resort mode
+                if (at == 2 * ++started - 1) { starting = ORDER[i]; break; }
+                boot_step_end(&x);
+                if (at == 2 * started) break;
+            }
+            boot_restarted(&x, dip ? RESTART_POWER_DIP : RESTART_CRASH);
+            if (dip) {
+                CHECK(x.crashes == r.crashes && x.blamed == r.blamed);  // A power dip blames nothing
+            } else {
+                CHECK(x.blamed == (r.blamed | starting));               // Exactly the step that was starting
+            }
+            // In last-resort mode every start that runs a step uses up that step's one try, so at most
+            // NSTEPS such starts happen before nothing optional runs at all
+            if (mode == BOOT_LAST_RESORT && started) CHECK(__builtin_popcount(x.tried) > __builtin_popcount(r.tried));
+            explore(x);
         }
-        boot_restarted(&x, RESTART_CRASH);
-        explore(x, boot + 1);
     }
 }
 
 static void test_always_settles(void) {
-    explore(after_crashes(0), 1);
-    // Boots 1-4 normal, 5-6 safe, then at most one last-resort boot per step still starts anything
-    CHECK(worst_boot == 6 + NSTEPS);
+    explore(after_crashes(0));
+    CHECK(states > 100);
+    for (uint32_t c = 6; c < MAX_CRASHES; ++c) {  // Once every step is used up or blamed, nothing runs
+        boot_record_t r = {.crashes = c, .tried = BOOT_STEP_LOGS | BOOT_STEP_CRASH_RECORD, .blamed = BOOT_STEP_LEDS};
+        CHECK(start_all(&r) == 0);
+    }
 }
 
 static void test_names(void) {
@@ -181,6 +227,7 @@ int main(void) {
     test_same_as_before_without_blame();
     test_blame();
     test_last_resort();
+    test_usable();
     test_always_settles();
     test_names();
     printf("%s: %d checks, %d failed\n", failures ? "FAILED" : "PASSED", checks, failures);

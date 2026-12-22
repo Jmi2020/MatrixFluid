@@ -1,7 +1,8 @@
 # ESP-IDF build outputs
 /build/
 
-# External tools
+# External tools. awesome-claude-agents is a separate clone kept locally only: tracking it as a link
+# without a URL broke every checkout on GitHub.
 /awesome-claude-agents/
 
 # macOS folder settings

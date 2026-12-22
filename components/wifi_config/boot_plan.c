@@ -28,6 +28,11 @@ boot_mode_t boot_mode(const boot_record_t *r) {
     return r->crashes >= SAFE_MODE_AFTER ? BOOT_SAFE : BOOT_NORMAL;
 }
 
+bool boot_record_usable(const boot_record_t *r) {
+    const bool one_step = (r->running & (r->running - 1)) == 0;  // Steps run one at a time
+    return one_step && ((r->running | r->blamed | r->tried) & ~(uint32_t)BOOT_STEPS_ALL) == 0;
+}
+
 bool boot_step_begin(boot_record_t *r, boot_step_t step) {
     const boot_mode_t mode = boot_mode(r);
     if (mode != BOOT_NORMAL && (r->blamed & step)) {
@@ -51,6 +56,7 @@ void boot_stable(boot_record_t *r) {
     r->crashes = r->running = r->blamed = r->tried = 0;
 }
 
+/** The portal page looks for these names (index.html): change both together. */
 const char *boot_step_name(boot_step_t step) {
     switch (step) {
         case BOOT_STEP_LEDS:         return "LEDs";

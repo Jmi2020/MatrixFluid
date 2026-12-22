@@ -8,6 +8,10 @@
  * - 6 or more: last-resort mode, because safe mode crashed too. Each optional step still runs, but at
  *   most once in this mode, so that whatever crashed it is soon left out.
  *
+ * Blame means "what app_main was starting when the device crashed or hung". Other tasks, such as Wi-Fi
+ * and the web server, already run by then, so their crash can blame a step by mistake. That only
+ * leaves the step out for the rest of the series.
+ *
  * The record survives crashes and restarts but not power-off. A restart that was not a crash ends the
  * series, as does running normally for a while (boot_stable()). A drop in the supply voltage changes
  * nothing: it says nothing about the software.
@@ -44,6 +48,10 @@ typedef struct {
     uint32_t blamed;   ///< Steps that were starting when the device crashed or hung
     uint32_t tried;    ///< Steps already started once in last-resort mode
 } boot_record_t;
+
+/** False if the record holds values these rules never write, for example another version's record
+ * after a rollback and back. Such a record must be cleared with boot_stable() before use. */
+bool boot_record_usable(const boot_record_t *r);
 
 /** Update the record for the restart that just happened. Call once, first. */
 void boot_restarted(boot_record_t *r, restart_kind_t kind);

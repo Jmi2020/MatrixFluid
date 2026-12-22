@@ -13,4 +13,6 @@ typedef struct {
 } crash_info_t;
 
 const crash_info_t *crash_info_get(void);
+/** True if a crash record may be stored but was not read, because reading it crashed the device. */
+bool crash_info_record_unreadable(void);
 esp_err_t crash_info_clear(void);

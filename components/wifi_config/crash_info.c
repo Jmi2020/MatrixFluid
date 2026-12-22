@@ -10,8 +10,9 @@
 #include "esp_system.h"
 
 static const char *TAG = "crash_info";
-// Changed whenever the record's layout changes (v1.0.0 used 0x4D464331), so that neither this version
-// nor an older one after a rollback reads the other's numbers.
+// Changed whenever the record's layout changes (v1.0.0 used 0x4D464331). v1.0.0 does not write our
+// magic number, so a rollback to it and back can leave its numbers in our record: those are refused
+// by boot_record_usable().
 #define RECORD_MAGIC 0x4D464332
 
 // Kept across crashes and restarts, but not across power-off.
@@ -21,6 +22,7 @@ static RTC_NOINIT_ATTR boot_record_t s_record;
 static crash_info_t s_info = {.restart_reason = "Unknown"};
 static boot_mode_t s_mode;
 static uint32_t s_left_out;  // Optional steps not started this time
+static bool s_cleared;       // The crash record was erased since start-up
 
 static restart_kind_t kind_of(esp_reset_reason_t reason) {
     switch (reason) {
@@ -52,7 +54,7 @@ static void set_restart_reason(esp_reset_reason_t reason) {
 }
 
 boot_mode_t crash_info_count_restart(void) {
-    if (s_magic != RECORD_MAGIC) {
+    if (s_magic != RECORD_MAGIC || !boot_record_usable(&s_record)) {
         s_magic = RECORD_MAGIC;
         boot_stable(&s_record);
     }
@@ -89,6 +91,11 @@ uint32_t crash_info_crashed_steps(void) {
     return s_record.blamed;
 }
 
+bool crash_info_record_unreadable(void) {
+    const uint32_t step = BOOT_STEP_CRASH_RECORD;
+    return (s_left_out & step) && (s_record.blamed & step) && !s_cleared;
+}
+
 void crash_info_init(void) {
     if (s_info.unexpected) {
         ESP_LOGE(TAG, "Last restart: %s", s_info.restart_reason);
@@ -122,6 +129,7 @@ const crash_info_t *crash_info_get(void) {
 esp_err_t crash_info_clear(void) {
     const esp_err_t err = esp_core_dump_image_erase();
     if (err == ESP_OK) {
+        s_cleared = true;
         s_info.has_crash = false;
         s_info.crash_task[0] = s_info.crash_reason[0] = '\0';
     }

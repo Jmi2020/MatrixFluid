@@ -114,6 +114,15 @@ sending them through your browser:
 curl -X POST -H 'X-MatrixFluid: 1' http://matrixfluid.local/api/trigger
 ```
 
+To send the log to a computer on the home network as it is written (UDP, kept after a restart):
+
+```bash
+nc -ul 5140                                         # on that computer, to receive it
+curl -X POST -H 'X-MatrixFluid: 1' -d '{"enabled":true,"host":"192.168.1.20","port":5140}' \
+     http://matrixfluid.local/api/log-stream        # the computer's address
+curl -X POST -H 'X-MatrixFluid: 1' -d '{"enabled":false}' http://matrixfluid.local/api/log-stream
+```
+
 ## Troubleshooting
 
 | Problem | What to check |

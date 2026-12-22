@@ -203,11 +203,12 @@ function row(name, value, cls) {
 
 /** The safe-mode note: what is running, what was left out, and whether the LEDs may still be lit. */
 function safeText(r) {
+  const leftOut = r.left_out || [], crashed = r.crashed_while_starting || [];  // Absent before v1.0.1
   const parts = [r.last_resort
     ? 'Safe mode crashed too, so the device starts as little as it can: this page and firmware updates.'
-    : 'The device crashed several times in a row, so only this page and firmware updates are running.'];
-  if (r.left_out.length) parts.push(`Left out this time: ${r.left_out.join(', ')}.`);
-  if (r.crashed_while_starting.includes('LEDs')) {
+    : 'The device crashed several times in a row, so the level is not measured. This page and firmware updates still work.'];
+  if (leftOut.length) parts.push(`Left out this time: ${leftOut.join(', ')}.`);
+  if (crashed.includes('LEDs')) {
     parts.push('The LEDs crashed the device while being switched off, so they may stay lit until the power is cut.');
   }
   parts.push('Install a working version, or switch the power off and on to try again.');
@@ -270,8 +271,12 @@ function render(s) {
   $('fw-state').className = f.confirming || f.rolled_back ? 'warn' : 'ok';
   renderGithub(s.github, f);
   renderAlerts(s.alerts);
-  $('crash').hidden = !s.restart.has_crash;
-  $('crash-text').textContent = `A crash was recorded in task "${s.restart.crash_task}". ${s.restart.crash_reason}`;
+  // A stored crash record that crashes the device when read can only be cleared from here
+  const unreadable = s.restart.record_unreadable;
+  $('crash').hidden = !s.restart.has_crash && !unreadable;
+  $('crash-text').textContent = unreadable
+    ? 'Reading the stored crash record crashed the device. Clearing it may stop the crashes.'
+    : `A crash was recorded in task "${s.restart.crash_task}". ${s.restart.crash_reason}`;
 
   if (updating) {
     const finished = text => {

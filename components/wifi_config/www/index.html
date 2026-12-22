@@ -214,6 +214,15 @@ function safeText(r) {
   return parts.join(' ');
 }
 
+/** Home Wi-Fi status text and colour. In safe mode it is only off until new settings are saved. */
+function wifiState(w, safe) {
+  if (w.connected) return [`Connected, ${w.ip}`, 'ok'];
+  if (!w.enabled) return ['Off', ''];
+  if (w.last_error) return [w.last_error, 'bad'];
+  if (w.connecting) return ['Connecting', ''];
+  return [safe ? 'Off in safe mode' : 'Connecting', ''];
+}
+
 function render(s) {
   const safe = s.restart.safe_mode;
   const [name, cls] = safe ? ['Not measured', 'warn'] : LEVELS[s.level] || ['Unknown', 'bad'];
@@ -248,9 +257,9 @@ function render(s) {
     $('ssid').value = s.wifi.ssid;
   }
   $('forget').disabled = !s.wifi.has_credentials;
-  $('wifi-state').textContent = s.wifi.connected ? `Connected, ${s.wifi.ip}` : safe ? 'Off in safe mode'
-    : !s.wifi.enabled ? 'Off' : s.wifi.last_error ? s.wifi.last_error : 'Connecting';
-  $('wifi-state').className = s.wifi.connected ? 'ok' : s.wifi.enabled && s.wifi.last_error ? 'bad' : '';
+  const [wifiText, wifiClass] = wifiState(s.wifi, safe);
+  $('wifi-state').textContent = wifiText;
+  $('wifi-state').className = wifiClass;
   $('ap-ssid').textContent = s.wifi.ap_ssid;
   $('ap-default').hidden = !s.wifi.ap_password_is_default;
 
